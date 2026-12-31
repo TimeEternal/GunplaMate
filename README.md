@@ -2,16 +2,17 @@
   <img src="./entry/src/main/resources/base/media/startIcon.png" width="112" height="112" alt="胶匠 GunplaMate 应用图标" />
 </p>
 
-# 胶匠 GunplaMate（原生鸿蒙高达拼装助手）
+# 胶匠 GunplaMate（鸿蒙 + Android 双端高达拼装助手）
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Build & Release GunplaMate HarmonyOS](https://github.com/TimeEternal/GunplaMate/actions/workflows/build.yml/badge.svg)](https://github.com/TimeEternal/GunplaMate/actions/workflows/build.yml)
+[![Build & Release GunplaMate (HarmonyOS + Android)](https://github.com/TimeEternal/GunplaMate/actions/workflows/build.yml/badge.svg)](https://github.com/TimeEternal/GunplaMate/actions/workflows/build.yml)
 [![HarmonyOS 7.0+](https://img.shields.io/badge/HarmonyOS%207.0%2B-API%2026%20%7C%20ArkTS-DC2626?logo=harmonyos&logoColor=white)](https://developer.huawei.com/consumer/cn/harmonyos/)
+[![Android 8.0+](https://img.shields.io/badge/Android%208.0%2B-API%2026%2B%20%7C%20Compose-3DDC84?logo=android&logoColor=white)](https://developer.android.com/)
 
 **一步找件，红框定位，单手畅拼。**  
-胶匠（GunplaMate）是一款面向 **HarmonyOS 7.0+（API 26 / 26.0.0，原生 ArkTS / ArkUI `@ComponentV2`）** 的高达模型拼装助手，专为手机桌面支架竖屏拼装与单手拇指操作打磨，**无需代理直连加载**模型目录、高清板件实拍图、零件特写与说明书扫描页。
+胶匠（GunplaMate）是一款同时支持 **HarmonyOS 7.0+（原生 ArkTS / `@ComponentV2`）** 与 **Android 8.0+（原生 Kotlin / Jetpack Compose）** 的高达模型拼装助手，专为手机桌面支架竖屏拼装与单手拇指操作打磨，**无需代理直连加载**模型目录、高清板件实拍图、零件特写与说明书扫描页。
 
-> **系统要求**：最低兼容 **`HarmonyOS 7.0（API 26 / 26.0.0）`**。
+> **系统要求**：鸿蒙端最低兼容 **`HarmonyOS 7.0（API 26）`**；Android 端最低兼容 **`Android 8.0（API 26）`**。
 
 ---
 
@@ -85,6 +86,15 @@ GunplaMate/
 ├── scripts/ci_setup_ohos_signing.py   # CI 签名注入与 SDK 版本对齐脚本
 ├── cliff.toml                         # git-cliff 语义化更新日志配置
 ├── .github/workflows/build.yml        # GitHub Actions 校验、标签构建与 Release 发布
+├── android/                           # 原生 Android（Kotlin + Jetpack Compose + Material 3）
+│   ├── app/src/main/java/com/gunpla/mate/
+│   │   ├── MainActivity.kt            # Compose Navigation 入口与 Coil OkHttp 初始化
+│   │   ├── theme/GunplaTheme.kt       # 与鸿蒙 1:1 对齐的双主题 Token
+│   │   ├── model/VedaModels.kt        # kotlinx.serialization 模型定义
+│   │   ├── utils/                     # SectionLabels / Formatters
+│   │   ├── services/                  # VedaApiService / BuildProgressStore / KitStructureResolver
+│   │   └── ui/                        # PartCard / RunnerLocatorSheet / ZoomableManualView / 3 大页面
+│   └── app/src/test/                  # JUnit 核心逻辑单元测试
 └── entry/src/main/ets/
     ├── entryability/
     │   └── EntryAbility.ets           # 沉浸式安全区同步与进度仓库初始化
@@ -138,21 +148,37 @@ hdc shell aa start -a EntryAbility -b com.gunpla.mate
 
 > **提示**：图片与目录均直连 `wiqnzhocfdprwppkbxws.supabase.co`（无需代理）。模拟器无实体马达，触觉反馈请在真机体验。
 
+### Android 端本地构建
+
+> **环境要求**：JDK 17、Android SDK（`compileSdk 35` / `minSdk 26`）。
+
+```powershell
+cd android
+$env:JAVA_HOME = "D:\tools\jdk-17"
+$env:ANDROID_HOME = "D:\tools\android-sdk"
+.\gradlew.bat testDebugUnitTest assembleDebug assembleRelease --no-daemon
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
+
 ---
 
 ## CI/CD 与 `git-cliff` 自动发版
 
 仓库已配置 **GitHub Actions + git-cliff**（见 [`.github/workflows/build.yml`](./.github/workflows/build.yml) 与 [`cliff.toml`](./cliff.toml)）：
 
-- 推送 `main` / PR：执行 `verify` 任务，校验 `cliff.toml`、签名脚本、路由映射与全部 SVG/PNG 资源引用；
-- 推送 `v*` 标签（例如 `git tag v0.1.0 && git push origin v0.1.0`）：自动拉取 HarmonyOS Command Line Tools 构建 Release 包，用 `git-cliff` 生成分类中文更新日志，并发布 GitHub Release；
-- 手动触发 `workflow_dispatch`：构建并更新滚动 `latest` Release。
+- 推送 `main` / PR：执行 `verify` 任务，校验 `cliff.toml`、签名脚本、鸿蒙路由与资源、Android 工程结构；
+- 推送 `v*` 标签（例如 `git tag v0.2.0 && git push origin v0.2.0`）：并行构建 **HarmonyOS（`.app`/`.hap`）** 与 **Android（`GunplaMate-android-release.apk`）**，用 `git-cliff` 生成分类中文更新日志并发布到同一个 GitHub Release；
+- 手动触发 `workflow_dispatch`：构建双端包并更新滚动 `latest` Release。
 
-Fork 本仓库后，如需 CI 自动产出已签名 `.app` / `.hap`，在 **Settings → Secrets and variables → Actions** 配置：
+Fork 本仓库后，在 **Settings → Secrets and variables → Actions** 可选配置以下签名 Secrets：
 
-| Secret 名称 | 必填 | 说明 |
+| Secret 名称 | 平台 | 说明 |
 | :--- | :---: | :--- |
-| `OHOS_SIGNING_BUNDLE_B64` | 推荐 | Base64 编码的鸿蒙签名包（含 `.p12` / `.cer` / `.p7b` / `sign-config.json5`）；未配置时自动产出未签名 `.hap` 包 |
+| `OHOS_SIGNING_BUNDLE_B64` | HarmonyOS | Base64 编码的鸿蒙签名包（含 `.p12` / `.cer` / `.p7b` / `sign-config.json5`）；未配置时自动产出未签名 `.hap` |
+| `ANDROID_KEYSTORE_B64` | Android | Base64 编码的 `.jks` 签名库；未配置时自动使用 debug 签名以便直接安装 |
+| `ANDROID_KEYSTORE_PASSWORD` | Android | Keystore 密码 |
+| `ANDROID_KEY_ALIAS` | Android | Key 别名 |
+| `ANDROID_KEY_PASSWORD` | Android | Key 密码 |
 
 ---
 

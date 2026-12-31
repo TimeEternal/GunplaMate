@@ -32,6 +32,8 @@ commit_preprocessors = [
   { pattern = '\((\w+\s)?#([0-9]+)\)', replace = "([#${2}](https://github.com/TimeEternal/GunplaMate/issues/${2}))" },
 ]
 commit_parsers = [
+  { message = "^feat\\(android\\)", group = "<!-- 0 -->📱 Android 客户端" },
+  { message = "^feat\\(harmony\\)", group = "<!-- 0 -->🔷 鸿蒙客户端" },
   { message = "^feat\\(ui|theme\\)", group = "<!-- 1 -->🎨 界面与体验" },
   { message = "^feat\\(workbench|manual|steps\\)", group = "<!-- 2 -->🔧 拼装工作台与说明书" },
   { message = "^feat\\(runner|locate|parts\\)", group = "<!-- 3 -->🎯 板件定位与零件管理" },
