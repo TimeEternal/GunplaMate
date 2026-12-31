@@ -34,7 +34,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.StayCurrentPortrait
 import androidx.compose.material.icons.rounded.Timer
@@ -444,7 +444,7 @@ fun BuildWorkbenchScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Icon(Icons.Rounded.MenuBook, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                                    Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
                                     Text(
                                         text = if (currentStep.pageNumber != null) "第 ${currentStep.pageNumber} 页 · 原页" else "查看原页",
                                         style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color.White, fontFeatureSettings = "tnum")

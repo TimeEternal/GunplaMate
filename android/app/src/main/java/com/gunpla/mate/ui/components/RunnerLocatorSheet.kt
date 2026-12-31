@@ -556,8 +556,8 @@ fun RunnerLocatorSheet(
                     .align(Alignment.TopStart)
                     .padding(GunplaSpacing.md)
                     .clip(CircleShape)
-                    .background(Color(0xB8090D12))
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                    .background(Color(0xD9090D12))
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {

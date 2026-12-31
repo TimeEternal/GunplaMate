@@ -30,7 +30,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.FormatListNumbered
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -252,7 +252,7 @@ fun KitDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
-                                imageVector = if (isStep) Icons.Rounded.FormatListNumbered else Icons.Rounded.MenuBook,
+                                imageVector = if (isStep) Icons.Rounded.FormatListNumbered else Icons.AutoMirrored.Rounded.MenuBook,
                                 contentDescription = null,
                                 tint = if (isStep) p.emeraldText else p.steel,
                                 modifier = Modifier.size(13.dp)

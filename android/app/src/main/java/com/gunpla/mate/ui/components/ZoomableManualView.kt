@@ -20,7 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FitScreen
-import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -238,7 +238,7 @@ fun ZoomableManualView(
                 verticalArrangement = Arrangement.spacedBy(GunplaSpacing.sm)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.MenuBook,
+                    imageVector = Icons.AutoMirrored.Rounded.MenuBook,
                     contentDescription = null,
                     tint = p.textMuted,
                     modifier = Modifier.size(32.dp)
@@ -305,8 +305,8 @@ fun ZoomableManualView(
                     .align(Alignment.TopStart)
                     .padding(GunplaSpacing.md)
                     .clip(CircleShape)
-                    .background(Color(0x900F172A))
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .background(Color(0xD90F172A))
+                    .padding(horizontal = 12.dp, vertical = 5.dp)
             )
         }
     }
