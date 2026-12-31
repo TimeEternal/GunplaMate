@@ -1,0 +1,16 @@
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#F6F5F1"
+    },
+    {
+      "name": "accent_vermilion",
+      "value": "#E53935"
+    },
+    {
+      "name": "cutting_mat_dark",
+      "value": "#11151A"
+    }
+  ]
+}

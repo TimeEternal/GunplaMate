@@ -1,0 +1,228 @@
+name: Build & Release GunplaMate HarmonyOS
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+    paths-ignore:
+      - 'README.md'
+      - 'LICENSE'
+      - 'docs/**'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate cliff.toml, signing script, and HarmonyOS resources
+        run: |
+          python3 -c "import tomllib; tomllib.load(open('cliff.toml', 'rb')); print('cliff.toml OK')"
+          python3 -m py_compile scripts/ci_setup_ohos_signing.py
+          python3 - <<'PY'
+          import json, pathlib, re
+
+          root = pathlib.Path('.')
+          assert (root / 'build-profile.json5').exists(), 'missing build-profile.json5'
+          assert (root / 'AppScope/app.json5').exists(), 'missing AppScope/app.json5'
+          route_map = json.loads((root / 'entry/src/main/resources/base/profile/route_map.json').read_text(encoding='utf-8'))
+          for item in route_map.get('routerMap', []):
+              src = root / 'entry' / item['pageSourceFile']
+              assert src.exists(), f'missing route page: {src}'
+              txt = src.read_text(encoding='utf-8')
+              assert re.search(rf"export\s+function\s+{item['buildFunction']}\s*\(", txt), f"missing builder {item['buildFunction']}"
+
+          media = {p.stem for p in (root / 'entry/src/main/resources/base/media').iterdir()}
+          for ets in (root / 'entry/src/main/ets').rglob('*.ets'):
+              content = ets.read_text(encoding='utf-8')
+              for name in re.findall(r"\$r\(\s*['\"]app\.media\.([A-Za-z0-9_]+)['\"]\s*\)", content):
+                  assert name in media, f'missing icon asset {name} referenced in {ets}'
+          print('HarmonyOS config, routes, and icon assets OK')
+          PY
+
+  build-ohos:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Free disk space for HarmonyOS Command Line Tools
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Setup HarmonyOS Command Line Tools
+        uses: ErBWs/setup-ohos@v2
+        with:
+          cache: true
+
+      - name: Configure OHOS SDK environment
+        run: |
+          SDK_HOME="${DEVECO_SDK_HOME:-${HOS_SDK_HOME:-}}"
+          if [ -z "$SDK_HOME" ]; then
+            SDK_HOME=$(find "$HOME" /opt -maxdepth 5 -type d -name "sdk" 2>/dev/null | grep -iE "ohos|command-line-tools|harmony" | head -n 1 || true)
+          fi
+          echo "DEVECO_SDK_HOME=$SDK_HOME" >> "$GITHUB_ENV"
+          echo "HOS_SDK_HOME=$SDK_HOME" >> "$GITHUB_ENV"
+          echo "Detected SDK_HOME=$SDK_HOME"
+
+      - name: Align SDK target & inject signing bundle
+        env:
+          OHOS_SIGNING_BUNDLE_B64: ${{ secrets.OHOS_SIGNING_BUNDLE_B64 }}
+        run: python3 scripts/ci_setup_ohos_signing.py
+
+      - name: Install OHPM dependencies & build Release APP / HAP
+        env:
+          HAS_OHOS_SIGNING: ${{ secrets.OHOS_SIGNING_BUNDLE_B64 != '' }}
+        run: |
+          ohpm install --all
+          mkdir -p dist
+          if [ "$HAS_OHOS_SIGNING" = "true" ]; then
+            hvigorw clean --no-daemon
+            hvigorw assembleApp --mode project -p product=default -p buildMode=release --no-daemon
+            hvigorw assembleHap --mode module -p product=default -p buildMode=release --no-daemon
+            APP_FILE=$(find build/outputs/default -name "*-signed.app" 2>/dev/null | head -n 1 || true)
+            HAP_FILE=$(find entry/build/default/outputs/default -name "*-signed.hap" 2>/dev/null | head -n 1 || true)
+            [ -n "$APP_FILE" ] && cp "$APP_FILE" dist/GunplaMate-harmonyos-release.app
+            [ -n "$HAP_FILE" ] && cp "$HAP_FILE" dist/GunplaMate-harmonyos-release.hap
+            if [ ! -f dist/GunplaMate-harmonyos-release.app ] && [ ! -f dist/GunplaMate-harmonyos-release.hap ]; then
+              echo "ERROR: Expected signed HarmonyOS .app or .hap artifact!"
+              exit 1
+            fi
+            (cd dist && zip -9 GunplaMate-harmonyos-release.zip GunplaMate-harmonyos-release.*)
+            rm -f dist/GunplaMate-harmonyos-release.app dist/GunplaMate-harmonyos-release.hap
+          else
+            hvigorw assembleHap --mode module -p product=default -p buildMode=release --no-daemon
+            HAP_FILE=$(find entry/build/default/outputs/default -name "*.hap" 2>/dev/null | head -n 1 || true)
+            if [ -z "$HAP_FILE" ]; then
+              echo "ERROR: No HarmonyOS .hap artifact produced!"
+              exit 1
+            fi
+            cp "$HAP_FILE" dist/GunplaMate-harmonyos-unsigned.hap
+            (cd dist && zip -9 GunplaMate-harmonyos-unsigned.zip GunplaMate-harmonyos-unsigned.hap)
+            rm -f dist/GunplaMate-harmonyos-unsigned.hap
+          fi
+          ls -lh dist/
+
+      - name: Upload HarmonyOS Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GunplaMate-HarmonyOS
+          path: dist/GunplaMate-harmonyos-*.zip
+          if-no-files-found: error
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: [build-ohos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (full history for git-cliff)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate Changelog (Tagged Release)
+        if: startsWith(github.ref, 'refs/tags/v')
+        id: cliff-tag
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: cliff.toml
+          args: --latest --strip header
+        env:
+          OUTPUT: cliff-notes.md
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate Changelog (Rolling Latest)
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        id: cliff-latest
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: cliff.toml
+          args: --unreleased --strip header
+        env:
+          OUTPUT: cliff-notes.md
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Assemble Release Notes
+        run: |
+          {
+            echo "由 GitHub Actions 自动构建的 **胶匠 GunplaMate 原生鸿蒙（HarmonyOS 7 / API 26+）** 安装包："
+            echo ""
+            echo "- **正式签名包**：解压 \`GunplaMate-harmonyos-release.zip\`，内含已签名的 \`.app\`（上传华为 AGC 邀请测试/发布）与 \`.hap\`"
+            echo "- **未签名构建包（未配置签名 Secret 时）**：\`GunplaMate-harmonyos-unsigned.zip\`，供 DevEco Studio 本地签名调试"
+            echo ""
+            echo "---"
+            echo ""
+            if [ -s cliff-notes.md ]; then
+              cat cliff-notes.md
+            else
+              echo "暂无新增变更记录。"
+            fi
+            echo ""
+            echo "---"
+            echo "触发提交：\`${{ github.sha }}\` · 分支/标签：\`${{ github.ref_name }}\`"
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: Clean stale assets from "latest" Release
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            ASSETS=$(gh release view latest --repo "${{ github.repository }}" --json assets -q '.assets[].name')
+            for asset in $ASSETS; do
+              case "$asset" in
+                GunplaMate-harmonyos-release.zip|GunplaMate-harmonyos-unsigned.zip)
+                  ;;
+                *)
+                  echo "Deleting stale asset: $asset"
+                  gh release delete-asset latest "$asset" --repo "${{ github.repository }}" -y || true
+                  ;;
+              esac
+            done
+          fi
+
+      - name: Update Rolling "latest" Release (on manual run)
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest Build (GunplaMate HarmonyOS)
+          body_path: release-notes.md
+          files: release-assets/*
+          overwrite_files: true
+          make_latest: true
+
+      - name: Publish Versioned GitHub Release (on v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: release-notes.md
+          files: release-assets/*
+          make_latest: true

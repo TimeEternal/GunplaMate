@@ -1,0 +1,20 @@
+{
+  "routerMap": [
+    {
+      "name": "KitDetailPage",
+      "pageSourceFile": "src/main/ets/pages/KitDetailPage.ets",
+      "buildFunction": "KitDetailPageBuilder",
+      "data": {
+        "description": "Model kit overview, runner strip, and section list"
+      }
+    },
+    {
+      "name": "BuildWorkbenchPage",
+      "pageSourceFile": "src/main/ets/pages/BuildWorkbenchPage.ets",
+      "buildFunction": "BuildWorkbenchPageBuilder",
+      "data": {
+        "description": "Phone-ergonomic dual-mode Gunpla assembly workbench"
+      }
+    }
+  ]
+}

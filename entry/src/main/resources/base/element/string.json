@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "GunplaMate assembly assistant module"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "GunplaMate main entry ability"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "胶匠拼装助手"
+    }
+  ]
+}
