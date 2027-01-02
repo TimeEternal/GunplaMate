@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -27,14 +26,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.BackHand
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.StayCurrentPortrait
 import androidx.compose.material.icons.rounded.Timer
@@ -95,6 +95,19 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private object WorkbenchMode {
+    const val STEPS = "steps"
+    const val SECTIONS = "sections"
+    const val PAGES = "pages"
+}
+
+private const val TIMER_PERSIST_INTERVAL_SEC = 10
+private const val TOAST_DISMISS_MS = 1600L
+
+private val SECTION_TAG_SCRIM = Color(0xE01E3A5F)
+private val FLOATING_ACTION_SCRIM = Color(0xC70F172A)
+private val TOAST_SCRIM = Color(0xE00F172A)
+
 private sealed interface ActiveSheet {
     data class Runner(
         val runner: KitRunner,
@@ -136,7 +149,7 @@ fun BuildWorkbenchScreen(
     var isLoading by remember(kitId) { mutableStateOf(true) }
     var errorMessage by remember(kitId) { mutableStateOf("") }
 
-    var activeMode by remember(kitId) { mutableStateOf("steps") }
+    var activeMode by remember(kitId) { mutableStateOf(WorkbenchMode.STEPS) }
     var currentStepIndex by remember(kitId) { mutableIntStateOf(0) }
     var currentPageIndex by remember(kitId) { mutableIntStateOf(0) }
     var activeSectionId by remember(kitId) { mutableStateOf("") }
@@ -165,7 +178,7 @@ fun BuildWorkbenchScreen(
             delay(1000L)
             elapsedSeconds++
             unsaved++
-            if (unsaved >= 10) {
+            if (unsaved >= TIMER_PERSIST_INTERVAL_SEC) {
                 store.addElapsedSeconds(kitId, unsaved)
                 unsaved = 0
             }
@@ -175,7 +188,7 @@ fun BuildWorkbenchScreen(
     // Clear toast automatically
     LaunchedEffect(quickToast) {
         if (quickToast.isNotEmpty()) {
-            delay(1600L)
+            delay(TOAST_DISMISS_MS)
             quickToast = ""
         }
     }
@@ -208,9 +221,9 @@ fun BuildWorkbenchScreen(
                 elapsedSeconds = rec.elapsedSeconds
                 activeMode = when {
                     initialMode.isNotEmpty() -> initialMode
-                    stps.isNotEmpty() -> "steps"
-                    totalParts > 0 -> "sections"
-                    else -> "pages"
+                    stps.isNotEmpty() -> WorkbenchMode.STEPS
+                    totalParts > 0 -> WorkbenchMode.SECTIONS
+                    else -> WorkbenchMode.PAGES
                 }
                 currentStepIndex = rec.currentStepIndex.coerceIn(0, maxOf(0, stps.size - 1))
                 currentPageIndex = rec.currentPageIndex.coerceIn(0, maxOf(0, pgs.size - 1))
@@ -233,10 +246,10 @@ fun BuildWorkbenchScreen(
     val currentPage = pages.getOrNull(currentPageIndex.coerceIn(0, maxOf(0, pages.size - 1)))
     val activeSection = KitStructureResolver.findSectionById(structure, activeSectionId)
         ?: structure?.sections?.firstOrNull()
-    val cutSet = snapshot.getRecord(kitId)?.cutPartIds?.toSet() ?: emptySet()
+    val cutSet = snapshot.getCutSet(kitId)
 
     val activeItems = remember(activeMode, structure, currentStep, activeSection) {
-        if (activeMode == "steps") KitStructureResolver.resolveStepParts(structure, currentStep)
+        if (activeMode == WorkbenchMode.STEPS) KitStructureResolver.resolveStepParts(structure, currentStep)
         else KitStructureResolver.resolveSectionParts(structure, activeSection)
     }
 
@@ -250,20 +263,20 @@ fun BuildWorkbenchScreen(
     }
 
     fun stepPrev() {
-        if (activeMode == "steps" && currentStepIndex > 0) {
+        if (activeMode == WorkbenchMode.STEPS && currentStepIndex > 0) {
             currentStepIndex--
             store.updatePosition(kitId, currentStepIndex, currentPageIndex, activeSectionId)
-        } else if (activeMode != "steps" && currentPageIndex > 0) {
+        } else if (activeMode != WorkbenchMode.STEPS && currentPageIndex > 0) {
             currentPageIndex--
             store.updatePosition(kitId, currentStepIndex, currentPageIndex, activeSectionId)
         }
     }
 
     fun stepNext() {
-        if (activeMode == "steps" && currentStepIndex < steps.size - 1) {
+        if (activeMode == WorkbenchMode.STEPS && currentStepIndex < steps.size - 1) {
             currentStepIndex++
             store.updatePosition(kitId, currentStepIndex, currentPageIndex, activeSectionId)
-        } else if (activeMode != "steps" && currentPageIndex < pages.size - 1) {
+        } else if (activeMode != WorkbenchMode.STEPS && currentPageIndex < pages.size - 1) {
             currentPageIndex++
             store.updatePosition(kitId, currentStepIndex, currentPageIndex, activeSectionId)
         }
@@ -386,15 +399,14 @@ fun BuildWorkbenchScreen(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (steps.isNotEmpty()) {
-                        ModeSegment("单步精拼", activeMode == "steps", Modifier.weight(1f)) { activeMode = "steps" }
+                        ModeSegment("单步精拼", activeMode == WorkbenchMode.STEPS, Modifier.weight(1f)) { activeMode = WorkbenchMode.STEPS }
                     }
-                    ModeSegment("部位板件", activeMode == "sections", Modifier.weight(1f)) { activeMode = "sections" }
-                    ModeSegment("整本说明书", activeMode == "pages", Modifier.weight(1f)) { activeMode = "pages" }
+                    ModeSegment("部位板件", activeMode == WorkbenchMode.SECTIONS, Modifier.weight(1f)) { activeMode = WorkbenchMode.SECTIONS }
+                    ModeSegment("整本说明书", activeMode == WorkbenchMode.PAGES, Modifier.weight(1f)) { activeMode = WorkbenchMode.PAGES }
                 }
 
                 when (activeMode) {
-                    "steps" -> {
-                        // Upper Step Image
+                    WorkbenchMode.STEPS -> {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -419,7 +431,7 @@ fun BuildWorkbenchScreen(
                                         .align(Alignment.TopStart)
                                         .padding(GunplaSpacing.md)
                                         .clip(CircleShape)
-                                        .background(Color(0xE01E3A5F))
+                                        .background(SECTION_TAG_SCRIM)
                                         .padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
                             }
@@ -430,7 +442,7 @@ fun BuildWorkbenchScreen(
                                         .padding(GunplaSpacing.md)
                                         .height(34.dp)
                                         .clip(CircleShape)
-                                        .background(Color(0xC70F172A))
+                                        .background(FLOATING_ACTION_SCRIM)
                                         .clickable {
                                             val pageUrl = currentStep.sourceImageUrl?.takeIf { it.isNotEmpty() }
                                                 ?: pages.firstOrNull { it.pageNumber == currentStep.pageNumber }?.url
@@ -457,7 +469,6 @@ fun BuildWorkbenchScreen(
                             label = "本步零件",
                             items = activeItems,
                             emptyText = "本步为部件组合/组装步骤，无需新剪零件，可直接对照图纸拼装。",
-                            kitId = kitId,
                             structure = structure,
                             snapshot = snapshot,
                             cutSet = cutSet,
@@ -474,7 +485,7 @@ fun BuildWorkbenchScreen(
                         )
                     }
 
-                    "sections" -> {
+                    WorkbenchMode.SECTIONS -> {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -489,7 +500,7 @@ fun BuildWorkbenchScreen(
                                         .padding(GunplaSpacing.md)
                                         .height(34.dp)
                                         .clip(CircleShape)
-                                        .background(Color(0xC70F172A))
+                                        .background(FLOATING_ACTION_SCRIM)
                                         .clickable {
                                             activeSheet = ActiveSheet.ManualPage(
                                                 "说明书第 ${currentPageIndex + 1} / ${pages.size} 页",
@@ -523,7 +534,7 @@ fun BuildWorkbenchScreen(
                                     val st = snapshot.getSectionStats(kitId, sec)
                                     val active = sec.id == activeSection?.id
                                     val done = st.total > 0 && st.remaining == 0
-                                    Box(
+                                    Row(
                                         modifier = Modifier
                                             .height(36.dp)
                                             .clip(CircleShape)
@@ -540,8 +551,17 @@ fun BuildWorkbenchScreen(
                                                 store.updatePosition(kitId, currentStepIndex, currentPageIndex, sec.id)
                                             }
                                             .padding(horizontal = 12.dp),
-                                        contentAlignment = Alignment.Center
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
+                                        if (done) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = if (active) Color.White else p.emeraldText,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                        }
                                         Text(
                                             text = "${SectionLabels.shortZh(sec.name)} ${st.cut}/${st.total}",
                                             style = TextStyle(
@@ -564,7 +584,6 @@ fun BuildWorkbenchScreen(
                             label = "本部位零件",
                             items = activeItems,
                             emptyText = "该部位暂无零件记录，可切换其他部位或直接翻阅说明书。",
-                            kitId = kitId,
                             structure = structure,
                             snapshot = snapshot,
                             cutSet = cutSet,
@@ -587,8 +606,9 @@ fun BuildWorkbenchScreen(
                 }
 
                 // Bottom Thumb Dock (supports left/right mirroring)
-                val prevEnabled = if (activeMode == "steps") currentStepIndex > 0 else currentPageIndex > 0
-                val nextEnabled = if (activeMode == "steps") currentStepIndex < steps.size - 1 else currentPageIndex < pages.size - 1
+                val isSteps = activeMode == WorkbenchMode.STEPS
+                val prevEnabled = if (isSteps) currentStepIndex > 0 else currentPageIndex > 0
+                val nextEnabled = if (isSteps) currentStepIndex < steps.size - 1 else currentPageIndex < pages.size - 1
 
                 val prevBtn: @Composable () -> Unit = {
                     Row(
@@ -604,7 +624,7 @@ fun BuildWorkbenchScreen(
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Icon(Icons.Rounded.ChevronLeft, contentDescription = null, tint = p.textPrimary, modifier = Modifier.size(18.dp))
-                        Text(if (activeMode == "steps") "上一步" else "上一页", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = p.textPrimary)
+                        Text(if (isSteps) "上一步" else "上一页", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = p.textPrimary)
                     }
                 }
 
@@ -620,7 +640,7 @@ fun BuildWorkbenchScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (activeMode == "steps") {
+                            text = if (isSteps) {
                                 "第 ${currentStepIndex + 1} / ${maxOf(1, steps.size)} 步"
                             } else {
                                 "第 ${currentPageIndex + 1} / ${maxOf(1, pages.size)} 页"
@@ -643,7 +663,7 @@ fun BuildWorkbenchScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Text(if (activeMode == "steps") "下一步" else "下一页", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(if (isSteps) "下一步" else "下一页", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                 }
@@ -683,7 +703,7 @@ fun BuildWorkbenchScreen(
                     .statusBarsPadding()
                     .padding(top = 60.dp)
                     .clip(CircleShape)
-                    .background(Color(0xE00F172A))
+                    .background(TOAST_SCRIM)
                     .padding(horizontal = 14.dp, vertical = 7.dp)
             )
         }
@@ -719,7 +739,7 @@ fun BuildWorkbenchScreen(
 
                 is ActiveSheet.Picker -> {
                     StepPickerSheet(
-                        isStepMode = activeMode == "steps",
+                        isStepMode = activeMode == WorkbenchMode.STEPS,
                         steps = steps,
                         pages = pages,
                         currentStepIndex = currentStepIndex,
@@ -804,7 +824,6 @@ private fun PartsPanel(
     label: String,
     items: List<ResolvedPartItem>,
     emptyText: String,
-    kitId: String,
     structure: KitStructure?,
     snapshot: ProgressSnapshot,
     cutSet: Set<String>,
@@ -813,9 +832,13 @@ private fun PartsPanel(
     modifier: Modifier = Modifier
 ) {
     val p = LocalGunplaPalette.current
-    val cutCount = KitStructureResolver.countCutInList(cutSet, items)
-    val allCut = KitStructureResolver.allPartsCut(cutSet, items)
-    val shortcuts = KitStructureResolver.buildRunnerShortcuts(cutSet, items)
+    val cutCount = remember(cutSet, items) { KitStructureResolver.countCutInList(cutSet, items) }
+    val allCut = items.isEmpty() || cutCount == items.size
+    val shortcuts = remember(cutSet, items) { KitStructureResolver.buildRunnerShortcuts(cutSet, items) }
+    // Single-pass runner stats map eliminates O(visibleRows * totalParts) scans
+    val runnerStatsById = remember(structure, cutSet) {
+        KitStructureResolver.computeAllRunnerStats(structure, cutSet)
+    }
 
     Column(
         modifier = modifier
@@ -832,19 +855,27 @@ private fun PartsPanel(
         ) {
             Text(label, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = p.textPrimary)
             if (items.isNotEmpty()) {
-                Text(
-                    text = "$cutCount / ${items.size}",
-                    style = TextStyle(
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (allCut) p.emeraldText else p.accentHighlight,
-                        fontFeatureSettings = "tnum"
-                    ),
+                Row(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(if (allCut) p.emeraldSoft else p.accentSoft)
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                )
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    if (allCut) {
+                        Icon(Icons.Rounded.Check, contentDescription = null, tint = p.emeraldText, modifier = Modifier.size(12.dp))
+                    }
+                    Text(
+                        text = "$cutCount / ${items.size}",
+                        style = TextStyle(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (allCut) p.emeraldText else p.accentHighlight,
+                            fontFeatureSettings = "tnum"
+                        )
+                    )
+                }
             }
         }
 
@@ -869,7 +900,7 @@ private fun PartsPanel(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.MyLocation,
+                            imageVector = if (done) Icons.Rounded.Check else Icons.Rounded.MyLocation,
                             contentDescription = null,
                             tint = if (done) p.emeraldText else p.steel,
                             modifier = Modifier.size(13.dp)
@@ -911,8 +942,8 @@ private fun PartsPanel(
                 }
             } else {
                 items(items, key = { it.part.id }) { item ->
-                    val remaining = item.part.runnerId?.takeIf { it.isNotEmpty() }?.let { rid ->
-                        snapshot.getRunnerStats(kitId, structure, rid).remaining
+                    val remaining = item.part.runnerId?.let { rid ->
+                        runnerStatsById[rid]?.remaining
                     } ?: -1
                     PartCard(
                         item = item,

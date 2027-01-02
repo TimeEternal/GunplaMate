@@ -19,14 +19,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -52,25 +53,18 @@ import coil3.compose.AsyncImage
 import com.gunpla.mate.model.ManualStepRegion
 import com.gunpla.mate.theme.GunplaSpacing
 import com.gunpla.mate.theme.LocalGunplaPalette
+import com.gunpla.mate.utils.ViewportGeometry
+import com.gunpla.mate.utils.ZoomSpec
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-private data class FitRectPx(val x: Float, val y: Float, val w: Float, val h: Float)
+private const val MANUAL_RESET_ANIM_MS = 220
+private const val MANUAL_FOCUS_ANIM_MS = 260
 
-private fun computeFitRect(vpW: Float, vpH: Float, natW: Float, natH: Float): FitRectPx {
-    if (vpW <= 0f || vpH <= 0f || natW <= 0f || natH <= 0f) {
-        return FitRectPx(0f, 0f, vpW, vpH)
-    }
-    val vpRatio = vpW / vpH
-    val imgRatio = natW / natH
-    return if (imgRatio > vpRatio) {
-        val fitH = vpW / imgRatio
-        FitRectPx(0f, (vpH - fitH) / 2f, vpW, fitH)
-    } else {
-        val fitW = vpH * imgRatio
-        FitRectPx((vpW - fitW) / 2f, 0f, fitW, vpH)
-    }
-}
+private val MANUAL_BG_DARK = Color(0xFF0D1219)
+private val HIGHLIGHT_FILL = Color(0x29EF4444)
+private val RESET_PILL_BG = Color(0xC70F172A)
+private val HINT_PILL_BG = Color(0xD90F172A)
 
 @Composable
 fun ZoomableManualView(
@@ -83,6 +77,7 @@ fun ZoomableManualView(
     val p = LocalGunplaPalette.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val zoomSpec = ZoomSpec.MANUAL
 
     var vpW by remember { mutableFloatStateOf(0f) }
     var vpH by remember { mutableFloatStateOf(0f) }
@@ -92,28 +87,26 @@ fun ZoomableManualView(
     var loadFailed by remember(imageUrl) { mutableStateOf(false) }
     var retryKey by remember(imageUrl) { mutableIntStateOf(0) }
 
-    val scaleAnim = remember { Animatable(1f) }
+    val scaleAnim = remember { Animatable(zoomSpec.minScale) }
     val panXAnim = remember { Animatable(0f) }
     val panYAnim = remember { Animatable(0f) }
 
+    // Only recompose when crossing the reset pill threshold instead of on every zoom frame
+    val showResetPill by remember {
+        derivedStateOf { scaleAnim.value > zoomSpec.headerResetThreshold }
+    }
+
     LaunchedEffect(imageUrl) {
-        scaleAnim.snapTo(1f)
+        scaleAnim.snapTo(zoomSpec.minScale)
         panXAnim.snapTo(0f)
         panYAnim.snapTo(0f)
     }
 
-    fun clampOffset(tx: Float, ty: Float, scale: Float): Pair<Float, Float> {
-        val fit = computeFitRect(vpW, vpH, natW, natH)
-        val maxX = maxOf(0f, (fit.w * scale - vpW) / 2f + 80f)
-        val maxY = maxOf(0f, (fit.h * scale - vpH) / 2f + 80f)
-        return tx.coerceIn(-maxX, maxX) to ty.coerceIn(-maxY, maxY)
-    }
-
     fun resetZoom() {
         scope.launch {
-            launch { scaleAnim.animateTo(1f, tween(220)) }
-            launch { panXAnim.animateTo(0f, tween(220)) }
-            launch { panYAnim.animateTo(0f, tween(220)) }
+            launch { scaleAnim.animateTo(zoomSpec.minScale, tween(MANUAL_RESET_ANIM_MS)) }
+            launch { panXAnim.animateTo(0f, tween(MANUAL_RESET_ANIM_MS)) }
+            launch { panYAnim.animateTo(0f, tween(MANUAL_RESET_ANIM_MS)) }
         }
     }
 
@@ -121,7 +114,7 @@ fun ZoomableManualView(
         modifier = modifier
             .fillMaxSize()
             .clipToBounds()
-            .background(if (p.isDark) Color(0xFF0D1219) else Color.White)
+            .background(if (p.isDark) MANUAL_BG_DARK else Color.White)
             .onSizeChanged { size ->
                 vpW = size.width.toFloat()
                 vpH = size.height.toFloat()
@@ -129,22 +122,28 @@ fun ZoomableManualView(
             .pointerInput(vpW, vpH, natW, natH, highlightRegion) {
                 detectTapGestures(
                     onDoubleTap = {
-                        if (scaleAnim.value > 1.2f) {
+                        if (scaleAnim.value > zoomSpec.doubleTapResetThreshold) {
                             resetZoom()
                         } else {
-                            val targetScale = 2.2f
-                            val fit = computeFitRect(vpW, vpH, natW, natH)
-                            val (tx, ty) = if (highlightRegion != null) {
-                                val cx = fit.x + (highlightRegion.x + highlightRegion.w / 2f) * fit.w
-                                val cy = fit.y + (highlightRegion.y + highlightRegion.h / 2f) * fit.h
-                                clampOffset((vpW / 2f - cx) * targetScale, (vpH / 2f - cy) * targetScale, targetScale)
+                            val transform = if (highlightRegion != null) {
+                                ViewportGeometry.computeFocusTransform(
+                                    normX = highlightRegion.x,
+                                    normY = highlightRegion.y,
+                                    normW = highlightRegion.w,
+                                    normH = highlightRegion.h,
+                                    viewportW = vpW,
+                                    viewportH = vpH,
+                                    naturalW = natW,
+                                    naturalH = natH,
+                                    spec = zoomSpec
+                                )
                             } else {
-                                0f to 0f
+                                com.gunpla.mate.utils.ZoomTransform(zoomSpec.focusScale, 0f, 0f)
                             }
                             scope.launch {
-                                launch { scaleAnim.animateTo(targetScale, tween(260)) }
-                                launch { panXAnim.animateTo(tx, tween(260)) }
-                                launch { panYAnim.animateTo(ty, tween(260)) }
+                                launch { scaleAnim.animateTo(transform.scale, tween(MANUAL_FOCUS_ANIM_MS)) }
+                                launch { panXAnim.animateTo(transform.panX, tween(MANUAL_FOCUS_ANIM_MS)) }
+                                launch { panYAnim.animateTo(transform.panY, tween(MANUAL_FOCUS_ANIM_MS)) }
                             }
                         }
                     }
@@ -152,16 +151,21 @@ fun ZoomableManualView(
             }
             .pointerInput(vpW, vpH, natW, natH) {
                 detectTransformGestures { _, pan, zoom, _ ->
-                    val nextScale = (scaleAnim.value * zoom).coerceIn(1f, 4f)
-                    val (nx, ny) = if (nextScale > 1.02f) {
-                        clampOffset(panXAnim.value + pan.x, panYAnim.value + pan.y, nextScale)
-                    } else {
-                        0f to 0f
-                    }
+                    val nextScale = ViewportGeometry.clampScale(scaleAnim.value * zoom, zoomSpec)
+                    val fit = ViewportGeometry.computeFitRect(vpW, vpH, natW, natH)
+                    val clamped = ViewportGeometry.clampPan(
+                        rawPanX = panXAnim.value + pan.x,
+                        rawPanY = panYAnim.value + pan.y,
+                        scale = nextScale,
+                        fitRect = fit,
+                        viewportW = vpW,
+                        viewportH = vpH,
+                        spec = zoomSpec
+                    )
                     scope.launch {
                         scaleAnim.snapTo(nextScale)
-                        panXAnim.snapTo(nx)
-                        panYAnim.snapTo(ny)
+                        panXAnim.snapTo(clamped.x)
+                        panYAnim.snapTo(clamped.y)
                     }
                 }
             },
@@ -204,19 +208,23 @@ fun ZoomableManualView(
             }
 
             if (highlightRegion != null && !loadFailed && vpW > 0f && vpH > 0f && natW > 1f) {
-                val fit = computeFitRect(vpW, vpH, natW, natH)
-                val bx = fit.x + highlightRegion.x * fit.w
-                val by = fit.y + highlightRegion.y * fit.h
-                val bw = maxOf(16f, highlightRegion.w * fit.w)
-                val bh = maxOf(16f, highlightRegion.h * fit.h)
+                val fit = ViewportGeometry.computeFitRect(vpW, vpH, natW, natH)
+                val projected = ViewportGeometry.projectNormalizedRect(
+                    normX = highlightRegion.x,
+                    normY = highlightRegion.y,
+                    normW = highlightRegion.w,
+                    normH = highlightRegion.h,
+                    fitRect = fit,
+                    minSizePx = zoomSpec.minBoxSizePx
+                )
                 Box(
                     modifier = Modifier
-                        .offset { IntOffset(bx.roundToInt(), by.roundToInt()) }
+                        .offset { IntOffset(projected.x.roundToInt(), projected.y.roundToInt()) }
                         .size(
-                            width = with(density) { bw.toDp() },
-                            height = with(density) { bh.toDp() }
+                            width = with(density) { projected.width.toDp() },
+                            height = with(density) { projected.height.toDp() }
                         )
-                        .background(Color(0x29EF4444), RoundedCornerShape(4.dp))
+                        .background(HIGHLIGHT_FILL, RoundedCornerShape(4.dp))
                         .border(2.5.dp, p.accentHighlight, RoundedCornerShape(4.dp))
                 )
             }
@@ -275,14 +283,14 @@ fun ZoomableManualView(
             }
         }
 
-        if (scaleAnim.value > 1.06f) {
+        if (showResetPill) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(GunplaSpacing.md)
                     .height(34.dp)
                     .clip(CircleShape)
-                    .background(Color(0xC70F172A))
+                    .background(RESET_PILL_BG)
                     .clickable { resetZoom() }
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -305,7 +313,7 @@ fun ZoomableManualView(
                     .align(Alignment.TopStart)
                     .padding(GunplaSpacing.md)
                     .clip(CircleShape)
-                    .background(Color(0xD90F172A))
+                    .background(HINT_PILL_BG)
                     .padding(horizontal = 12.dp, vertical = 5.dp)
             )
         }

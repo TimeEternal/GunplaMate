@@ -48,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,89 +70,115 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import com.gunpla.mate.model.DiscoverKitSummary
 import com.gunpla.mate.model.KitBuildRecord
-import com.gunpla.mate.services.network.VedaApiService
+import com.gunpla.mate.services.catalog.CatalogSearchEngine
+import com.gunpla.mate.services.catalog.GunplaCatalogRegistry
+import com.gunpla.mate.services.catalog.GunplaCatalogRepository
+import com.gunpla.mate.services.catalog.IndexedCatalogKit
 import com.gunpla.mate.services.storage.ProgressSnapshot
 import com.gunpla.mate.theme.GunplaRadius
 import com.gunpla.mate.theme.GunplaSpacing
 import com.gunpla.mate.theme.LocalGunplaPalette
 import com.gunpla.mate.ui.components.KitCardSkeleton
 import com.gunpla.mate.utils.Formatters
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private data class FilterChipItem(val id: String, val label: String, val sort: String, val line: String?)
-private data class QuickDemoKit(val kitId: String, val shortName: String, val line: String, val modeTag: String)
+private const val SEARCH_BAR_HEIGHT_DP = 46
+private const val FILTER_CHIP_HEIGHT_DP = 38
+private const val SEARCH_DEBOUNCE_MS = 320L
+private const val SKELETON_CARD_COUNT = 6
 
-private val FILTER_CHIPS = listOf(
-    FilterChipItem("trending", "热门精选", "likes-desc", null),
-    FilterChipItem("hg", "HG", "likes-desc", "High Grade"),
-    FilterChipItem("rg", "RG", "likes-desc", "Real Grade"),
-    FilterChipItem("mg", "MG", "likes-desc", "Master Grade"),
-    FilterChipItem("pg", "PG", "likes-desc", "Perfect Grade"),
-    FilterChipItem("parts", "零件最多", "parts-most", null),
-    FilterChipItem("newest", "最新发售", "date-newest", null)
-)
-
-private val QUICK_DEMO_KITS = listOf(
-    QuickDemoKit("adf8d706-6c65-4cf1-8790-44d1279eade2", "异灵高达", "HG", "单步精拼 · 90步"),
-    QuickDemoKit("bfc5977c-1632-4626-a5b0-036b6113221a", "风灵高达", "HG", "单步精拼 · 74步"),
-    QuickDemoKit("d5fec08e-7c2d-475e-99cf-cabcafb05752", "海牛高达", "RG", "说明书 + 部位"),
-    QuickDemoKit("07f9b098-fb6d-4985-ab92-62d49cbbbe72", "元祖 2.0", "RG", "说明书 + 部位")
-)
-
-private const val PAGE_SIZE = 16
+private val BADGE_SCRIM_DARK = Color(0xC70F172A)
+private val HERO_THUMB_BG = Color(0x1FFFFFFF)
+private val HERO_PILL_BG = Color(0x2EFFFFFF)
+private val HERO_TRACK_BG = Color(0x33FFFFFF)
+private val HERO_PROGRESS_COLOR = Color(0xFF34D399)
+private val HERO_SUBTITLE_COLOR = Color(0xFFCBD5E1)
+private val HERO_PLACEHOLDER_TINT = Color(0xFF93C5FD)
 
 @Composable
 fun HomeScreen(
     snapshot: ProgressSnapshot,
     onToggleTheme: () -> Unit,
     onOpenDetail: (kitId: String, kitName: String, lineShort: String, coverUrl: String) -> Unit,
-    onResumeBuild: (record: KitBuildRecord) -> Unit
+    onResumeBuild: (record: KitBuildRecord) -> Unit,
+    repository: GunplaCatalogRepository = GunplaCatalogRepository.instance
 ) {
     val p = LocalGunplaPalette.current
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
 
-    var kits by remember { mutableStateOf<List<DiscoverKitSummary>>(emptyList()) }
+    var loadedKits by remember { mutableStateOf<List<IndexedCatalogKit>>(emptyList()) }
     var totalCount by remember { mutableIntStateOf(0) }
-    var activeChipId by remember { mutableStateOf("trending") }
+    var activeChipId by remember { mutableStateOf(GunplaCatalogRegistry.FILTER_CHIPS.first().id) }
     var searchText by remember { mutableStateOf("") }
+    var syncedRemoteQuery by remember { mutableStateOf<String?>(null) }
+    var requestSeq by remember { mutableLongStateOf(0L) }
     var isLoading by remember { mutableStateOf(true) }
     var isLoadingMore by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
 
-    fun loadKits(reset: Boolean) {
-        scope.launch {
-            if (reset) {
-                isLoading = true
-                errorMessage = ""
-            } else {
-                if (isLoadingMore || kits.size >= totalCount) return@launch
-                isLoadingMore = true
-            }
-            val chip = FILTER_CHIPS.firstOrNull { it.id == activeChipId } ?: FILTER_CHIPS.first()
-            runCatching {
-                VedaApiService.instance.listKits(
-                    search = searchText.trim(),
-                    line = chip.line,
-                    sort = chip.sort,
-                    limit = PAGE_SIZE,
-                    offset = if (reset) 0 else kits.size
-                )
-            }.onSuccess { res ->
-                totalCount = res.totalCount
-                kits = if (reset) res.items else kits + res.items
-            }.onFailure { err ->
-                errorMessage = err.message ?: "加载模型目录失败，请检查网络连接"
-            }
+    suspend fun performLoad(reset: Boolean, targetSearch: String, targetChipId: String, forceRefresh: Boolean = false) {
+        val mySeq = ++requestSeq
+        if (reset) {
+            isLoading = true
+            errorMessage = ""
+        } else {
+            if (isLoadingMore || loadedKits.size >= totalCount) return
+            isLoadingMore = true
+        }
+        runCatching {
+            repository.fetchCatalogPage(
+                chipId = targetChipId,
+                rawSearch = targetSearch,
+                limit = GunplaCatalogRegistry.DEFAULT_PAGE_SIZE,
+                offset = if (reset) 0 else loadedKits.size,
+                forceRefresh = forceRefresh
+            )
+        }.onSuccess { page ->
+            if (mySeq != requestSeq) return
+            totalCount = page.totalCount
+            loadedKits = if (reset) page.items else repository.mergePages(loadedKits, page.items)
+            syncedRemoteQuery = "$targetChipId|${targetSearch.trim()}"
+        }.onFailure { err ->
+            if (mySeq != requestSeq) return
+            errorMessage = err.message ?: "加载模型目录失败，请检查网络连接"
+        }
+        if (mySeq == requestSeq) {
             isLoading = false
             isLoadingMore = false
         }
     }
 
-    LaunchedEffect(Unit) {
-        loadKits(reset = true)
+    fun triggerImmediateLoad(reset: Boolean, forceRefresh: Boolean = false) {
+        val querySnap = searchText.trim()
+        val chipSnap = activeChipId
+        scope.launch {
+            performLoad(reset = reset, targetSearch = querySnap, targetChipId = chipSnap, forceRefresh = forceRefresh)
+        }
+    }
+
+    // Initial load + debounced remote search as user types
+    LaunchedEffect(activeChipId, searchText) {
+        val trimmed = searchText.trim()
+        val key = "$activeChipId|$trimmed"
+        if (syncedRemoteQuery == key && loadedKits.isNotEmpty()) return@LaunchedEffect
+        if (trimmed.isNotEmpty() && syncedRemoteQuery != null) {
+            delay(SEARCH_DEBOUNCE_MS)
+        }
+        performLoad(reset = true, targetSearch = trimmed, targetChipId = activeChipId)
+    }
+
+    // Zero-allocation instant local filtering over pre-normalized keys while remote debounce is in flight
+    val trimmedSearch = searchText.trim()
+    val isRemoteSyncedForCurrentSearch = syncedRemoteQuery == "$activeChipId|$trimmedSearch"
+    val displayedKits = remember(loadedKits, trimmedSearch, isRemoteSyncedForCurrentSearch) {
+        if (trimmedSearch.isEmpty() || isRemoteSyncedForCurrentSearch) {
+            loadedKits
+        } else {
+            CatalogSearchEngine.filterIndexedKits(loadedKits, trimmedSearch)
+        }
     }
 
     val recentBuild = snapshot.getRecentRecords().firstOrNull()
@@ -237,7 +264,7 @@ fun HomeScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(46.dp)
+                        .height(SEARCH_BAR_HEIGHT_DP.dp)
                         .clip(RoundedCornerShape(GunplaRadius.lg))
                         .background(p.card)
                         .border(1.dp, p.border, RoundedCornerShape(GunplaRadius.lg))
@@ -248,7 +275,7 @@ fun HomeScreen(
                     Icon(Icons.Rounded.Search, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(20.dp))
                     Box(modifier = Modifier.weight(1f)) {
                         if (searchText.isEmpty()) {
-                            Text("搜索高达型号、HG/RG/MG、货号...", fontSize = 14.sp, color = p.textMuted)
+                            Text("搜索高达型号、HG/RG/MG/MGSD、货号...", fontSize = 14.sp, color = p.textMuted)
                         }
                         BasicTextField(
                             value = searchText,
@@ -257,7 +284,7 @@ fun HomeScreen(
                             textStyle = TextStyle(fontSize = 14.sp, color = p.textPrimary),
                             cursorBrush = SolidColor(p.accent),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { loadKits(reset = true) }),
+                            keyboardActions = KeyboardActions(onSearch = { triggerImmediateLoad(reset = true) }),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -268,7 +295,6 @@ fun HomeScreen(
                                 .clip(CircleShape)
                                 .clickable {
                                     searchText = ""
-                                    loadKits(reset = true)
                                 },
                             contentAlignment = Alignment.Center
                         ) {
@@ -291,7 +317,7 @@ fun HomeScreen(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(GunplaSpacing.sm)
                     ) {
-                        QUICK_DEMO_KITS.forEach { demo ->
+                        GunplaCatalogRegistry.QUICK_DEMO_KITS.forEach { demo ->
                             Column(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(GunplaRadius.md))
@@ -326,7 +352,7 @@ fun HomeScreen(
                 }
             }
 
-            // Filter Chips
+            // Declarative Filter Chips
             item(span = { GridItemSpan(2) }, key = "filter_chips") {
                 Row(
                     modifier = Modifier
@@ -334,17 +360,18 @@ fun HomeScreen(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(GunplaSpacing.sm)
                 ) {
-                    FILTER_CHIPS.forEach { chip ->
+                    GunplaCatalogRegistry.FILTER_CHIPS.forEach { chip ->
                         val active = chip.id == activeChipId
                         Box(
                             modifier = Modifier
-                                .height(38.dp)
+                                .height(FILTER_CHIP_HEIGHT_DP.dp)
                                 .clip(CircleShape)
                                 .background(if (active) p.navy else p.card)
                                 .border(1.dp, if (active) p.navy else p.border, CircleShape)
                                 .clickable {
-                                    activeChipId = chip.id
-                                    loadKits(reset = true)
+                                    if (activeChipId != chip.id) {
+                                        activeChipId = chip.id
+                                    }
                                 }
                                 .padding(horizontal = 14.dp),
                             contentAlignment = Alignment.Center
@@ -364,15 +391,16 @@ fun HomeScreen(
             item(span = { GridItemSpan(2) }, key = "section_heading") {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = if (searchText.trim().isNotEmpty()) "搜索结果" else "模型目录",
+                        text = if (trimmedSearch.isNotEmpty()) "搜索结果" else "模型目录",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = p.textPrimary
                     )
                     Spacer(modifier = Modifier.weight(1f))
-                    if (totalCount > 0 && !isLoading) {
+                    val displayCount = if (isRemoteSyncedForCurrentSearch) totalCount else displayedKits.size
+                    if (displayCount > 0 && !isLoading) {
                         Text(
-                            text = "共 $totalCount 款",
+                            text = "共 $displayCount 款",
                             style = TextStyle(fontSize = 12.sp, color = p.textSecondary, fontFeatureSettings = "tnum")
                         )
                     }
@@ -399,7 +427,7 @@ fun HomeScreen(
                                 .height(GunplaSpacing.touchMin)
                                 .clip(CircleShape)
                                 .background(p.accent)
-                                .clickable { loadKits(reset = true) }
+                                .clickable { triggerImmediateLoad(reset = true, forceRefresh = true) }
                                 .padding(horizontal = 20.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -412,11 +440,11 @@ fun HomeScreen(
             }
 
             // Content Grid
-            if (isLoading) {
-                items(6, key = { "skel_$it" }) {
+            if (isLoading && displayedKits.isEmpty()) {
+                items(SKELETON_CARD_COUNT, key = { "skel_$it" }) {
                     KitCardSkeleton()
                 }
-            } else if (kits.isEmpty() && errorMessage.isEmpty()) {
+            } else if (displayedKits.isEmpty() && errorMessage.isEmpty()) {
                 item(span = { GridItemSpan(2) }, key = "empty_search") {
                     Column(
                         modifier = Modifier
@@ -430,20 +458,18 @@ fun HomeScreen(
                     }
                 }
             } else {
-                items(kits, key = { it.id }) { kit ->
-                    val coverUrl = VedaApiService.instance.getMediaUrl(kit.coverImageUrl ?: kit.boxArtUrl, "kit-images", 600)
-                    val lineLabel = kit.productLine?.shortName ?: kit.productLine?.name ?: "KIT"
-                    val cutCount = snapshot.getCutCount(kit.id)
+                items(displayedKits, key = { it.kit.id }) { entry ->
+                    val cutCount = snapshot.getCutCount(entry.kit.id)
                     KitCatalogCard(
-                        kit = kit,
-                        coverUrl = coverUrl,
-                        lineLabel = lineLabel,
+                        entry = entry,
                         cutCount = cutCount,
-                        onClick = { onOpenDetail(kit.id, kit.name, lineLabel, coverUrl) }
+                        onClick = {
+                            onOpenDetail(entry.kit.id, entry.kit.name, entry.lineLabel, entry.coverThumbUrl)
+                        }
                     )
                 }
 
-                if (kits.size < totalCount) {
+                if (isRemoteSyncedForCurrentSearch && loadedKits.size < totalCount) {
                     item(span = { GridItemSpan(2) }, key = "load_more") {
                         Box(
                             modifier = Modifier
@@ -457,7 +483,7 @@ fun HomeScreen(
                                     .clip(CircleShape)
                                     .background(p.card)
                                     .border(1.dp, p.border, CircleShape)
-                                    .clickable { loadKits(reset = false) }
+                                    .clickable { triggerImmediateLoad(reset = false) }
                                     .padding(horizontal = 20.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(GunplaSpacing.sm)
@@ -466,7 +492,7 @@ fun HomeScreen(
                                     CircularProgressIndicator(color = p.textPrimary, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                 }
                                 Text(
-                                    text = if (isLoadingMore) "正在加载更多..." else "加载更多 (${kits.size}/$totalCount)",
+                                    text = if (isLoadingMore) "正在加载更多..." else "加载更多 (${loadedKits.size}/$totalCount)",
                                     style = TextStyle(
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium,
@@ -507,7 +533,7 @@ private fun ResumeHeroCard(record: KitBuildRecord, onClick: () -> Unit) {
                 modifier = Modifier
                     .size(68.dp)
                     .clip(RoundedCornerShape(GunplaRadius.md))
-                    .background(Color(0x1FFFFFFF)),
+                    .background(HERO_THUMB_BG),
                 contentAlignment = Alignment.Center
             ) {
                 if (record.coverUrl.isNotEmpty()) {
@@ -518,7 +544,7 @@ private fun ResumeHeroCard(record: KitBuildRecord, onClick: () -> Unit) {
                         modifier = Modifier.size(68.dp)
                     )
                 } else {
-                    Icon(Icons.Rounded.Layers, contentDescription = null, tint = Color(0xFF93C5FD), modifier = Modifier.size(24.dp))
+                    Icon(Icons.Rounded.Layers, contentDescription = null, tint = HERO_PLACEHOLDER_TINT, modifier = Modifier.size(24.dp))
                 }
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -530,11 +556,11 @@ private fun ResumeHeroCard(record: KitBuildRecord, onClick: () -> Unit) {
                         color = Color.White,
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(Color(0x2EFFFFFF))
+                            .background(HERO_PILL_BG)
                             .padding(horizontal = 8.dp, vertical = 2.dp)
                     )
                     if (record.lineShortName.isNotEmpty()) {
-                        Text(record.lineShortName, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color(0xFFCBD5E1))
+                        Text(record.lineShortName, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = HERO_SUBTITLE_COLOR)
                     }
                 }
                 Text(
@@ -554,7 +580,7 @@ private fun ResumeHeroCard(record: KitBuildRecord, onClick: () -> Unit) {
                         record.currentPageIndex,
                         record.totalPages
                     ),
-                    style = TextStyle(fontSize = 12.sp, color = Color(0xFFCBD5E1), fontFeatureSettings = "tnum")
+                    style = TextStyle(fontSize = 12.sp, color = HERO_SUBTITLE_COLOR, fontFeatureSettings = "tnum")
                 )
             }
         }
@@ -566,8 +592,8 @@ private fun ResumeHeroCard(record: KitBuildRecord, onClick: () -> Unit) {
         ) {
             LinearProgressIndicator(
                 progress = { progress },
-                color = Color(0xFF34D399),
-                trackColor = Color(0x33FFFFFF),
+                color = HERO_PROGRESS_COLOR,
+                trackColor = HERO_TRACK_BG,
                 modifier = Modifier
                     .weight(1f)
                     .height(6.dp)
@@ -592,13 +618,12 @@ private fun ResumeHeroCard(record: KitBuildRecord, onClick: () -> Unit) {
 
 @Composable
 private fun KitCatalogCard(
-    kit: DiscoverKitSummary,
-    coverUrl: String,
-    lineLabel: String,
+    entry: IndexedCatalogKit,
     cutCount: Int,
     onClick: () -> Unit
 ) {
     val p = LocalGunplaPalette.current
+    val kit = entry.kit
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -614,7 +639,7 @@ private fun KitCatalogCard(
                 .background(p.surfaceSubtle)
         ) {
             AsyncImage(
-                model = coverUrl,
+                model = entry.coverThumbUrl,
                 contentDescription = kit.name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -625,13 +650,13 @@ private fun KitCatalogCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = lineLabel,
+                    text = entry.lineLabel,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
                     modifier = Modifier
                         .clip(RoundedCornerShape(GunplaRadius.sm))
-                        .background(Color(0xC70F172A))
+                        .background(BADGE_SCRIM_DARK)
                         .padding(horizontal = 7.dp, vertical = 3.dp)
                 )
                 if (cutCount > 0) {

@@ -3,120 +3,128 @@ import { AppState, MotionTokens, Radius, Spacing, TypeScale } from '../theme/Gun
 import { HapticHelper, WindowHelper } from '../services/harmony/HapticsAndWindow';
 import { formatCutProgressText } from '../utils/Formatters';
 import {
-  DiscoverKitSummary,
-  DiscoverKitsQuery,
-  DiscoverKitsResponse,
   NavKitParam,
   WorkbenchRouteParam
 } from '../model/VedaModels';
-import { VedaApiService } from '../services/network/VedaApiService';
+import {
+  CATALOG_FILTER_CHIPS,
+  CatalogFilterChip,
+  CatalogPageResult,
+  CatalogSearchEngine,
+  DEFAULT_CATALOG_PAGE_SIZE,
+  GunplaCatalogRepository,
+  IndexedCatalogKit,
+  QUICK_DEMO_KITS,
+  QuickDemoKitSpec
+} from '../services/catalog/GunplaCatalog';
 import { BuildProgressStore, KitBuildRecord } from '../services/storage/BuildProgressStore';
 import { KitCardSkeleton } from '../components/SkeletonBlocks';
 
-interface FilterChipItem {
-  id: string;
-  label: string;
-  sort: string;
-  line: string;
-}
-
-interface QuickDemoKit {
-  kitId: string;
-  shortName: string;
-  line: string;
-  modeTag: string;
-}
-
-const FILTER_CHIPS: FilterChipItem[] = [
-  { id: 'trending', label: '热门精选', sort: 'likes-desc', line: '' },
-  { id: 'hg', label: 'HG', sort: 'likes-desc', line: 'High Grade' },
-  { id: 'rg', label: 'RG', sort: 'likes-desc', line: 'Real Grade' },
-  { id: 'mg', label: 'MG', sort: 'likes-desc', line: 'Master Grade' },
-  { id: 'pg', label: 'PG', sort: 'likes-desc', line: 'Perfect Grade' },
-  { id: 'parts', label: '零件最多', sort: 'parts-most', line: '' },
-  { id: 'newest', label: '最新发售', sort: 'date-newest', line: '' }
-];
-
-const QUICK_DEMO_KITS: QuickDemoKit[] = [
-  { kitId: 'adf8d706-6c65-4cf1-8790-44d1279eade2', shortName: '异灵高达', line: 'HG', modeTag: '单步精拼 · 90步' },
-  { kitId: 'bfc5977c-1632-4626-a5b0-036b6113221a', shortName: '风灵高达', line: 'HG', modeTag: '单步精拼 · 74步' },
-  { kitId: 'd5fec08e-7c2d-475e-99cf-cabcafb05752', shortName: '海牛高达', line: 'RG', modeTag: '说明书 + 部位' },
-  { kitId: '07f9b098-fb6d-4985-ab92-62d49cbbbe72', shortName: '元祖 2.0', line: 'RG', modeTag: '说明书 + 部位' }
-];
-
 const SKELETON_INDICES: number[] = [0, 1, 2, 3, 4, 5];
-const PAGE_SIZE: number = 16;
+const SEARCH_BAR_HEIGHT_VP: number = 46;
+const FILTER_CHIP_HEIGHT_VP: number = 38;
+const SEARCH_DEBOUNCE_MS: number = 320;
 
 @Entry
 @ComponentV2
 struct Index {
   @Provider('pageStack') pageStack: NavPathStack = new NavPathStack();
 
-  @Local kits: DiscoverKitSummary[] = [];
+  @Local loadedKits: IndexedCatalogKit[] = [];
   @Local totalCount: number = 0;
-  @Local activeChipId: string = 'trending';
+  @Local activeChipId: string = CATALOG_FILTER_CHIPS[0].id;
   @Local searchText: string = '';
+  @Local syncedRemoteKey: string = '';
   @Local isLoading: boolean = true;
   @Local isLoadingMore: boolean = false;
   @Local errorMessage: string = '';
 
   private appState: AppState = AppState.instance;
   private store: BuildProgressStore = BuildProgressStore.instance;
+  private catalogRepo: GunplaCatalogRepository = GunplaCatalogRepository.instance;
+  private searchTimerId: number = -1;
+  private requestSeq: number = 0;
 
   aboutToAppear(): void {
-    this.loadKits(true);
+    this.loadKits(true, false);
   }
 
-  private getActiveChip(): FilterChipItem {
-    for (let i: number = 0; i < FILTER_CHIPS.length; i++) {
-      if (FILTER_CHIPS[i].id === this.activeChipId) {
-        return FILTER_CHIPS[i];
-      }
+  aboutToDisappear(): void {
+    this.cancelDebounce();
+  }
+
+  private cancelDebounce(): void {
+    if (this.searchTimerId !== -1) {
+      clearTimeout(this.searchTimerId);
+      this.searchTimerId = -1;
     }
-    return FILTER_CHIPS[0];
   }
 
-  private async loadKits(reset: boolean): Promise<void> {
+  private scheduleDebouncedSearch(): void {
+    this.cancelDebounce();
+    this.searchTimerId = setTimeout(() => {
+      this.searchTimerId = -1;
+      this.loadKits(true, false);
+    }, SEARCH_DEBOUNCE_MS);
+  }
+
+  private getDisplayedKits(): IndexedCatalogKit[] {
+    const trimmed: string = this.searchText.trim();
+    const expectedKey: string = `${this.activeChipId}|${trimmed}`;
+    if (trimmed.length === 0 || this.syncedRemoteKey === expectedKey) {
+      return this.loadedKits;
+    }
+    return CatalogSearchEngine.filterIndexedKits(this.loadedKits, trimmed);
+  }
+
+  private isRemoteSynced(): boolean {
+    return this.syncedRemoteKey === `${this.activeChipId}|${this.searchText.trim()}`;
+  }
+
+  private async loadKits(reset: boolean, forceRefresh: boolean): Promise<void> {
+    this.cancelDebounce();
+    const targetChipId: string = this.activeChipId;
+    const targetSearch: string = this.searchText.trim();
+    const mySeq: number = this.requestSeq + 1;
+    this.requestSeq = mySeq;
+
     if (reset) {
       this.isLoading = true;
       this.errorMessage = '';
     } else {
-      if (this.isLoadingMore || this.kits.length >= this.totalCount) {
+      if (this.isLoadingMore || this.loadedKits.length >= this.totalCount) {
         return;
       }
       this.isLoadingMore = true;
     }
 
-    const chip: FilterChipItem = this.getActiveChip();
-    const query: DiscoverKitsQuery = {
-      search: this.searchText.trim(),
-      lines: chip.line.length > 0 ? [chip.line] : null,
-      sort: chip.sort,
-      limit: PAGE_SIZE,
-      offset: reset ? 0 : this.kits.length
-    };
-
     try {
-      const res: DiscoverKitsResponse = await VedaApiService.instance.listKits(query);
-      this.totalCount = res.total_count;
-      if (reset) {
-        this.kits = res.items;
-      } else {
-        const merged: DiscoverKitSummary[] = [];
-        for (let i: number = 0; i < this.kits.length; i++) {
-          merged.push(this.kits[i]);
-        }
-        for (let j: number = 0; j < res.items.length; j++) {
-          merged.push(res.items[j]);
-        }
-        this.kits = merged;
+      const page: CatalogPageResult = await this.catalogRepo.fetchCatalogPage(
+        targetChipId,
+        targetSearch,
+        DEFAULT_CATALOG_PAGE_SIZE,
+        reset ? 0 : this.loadedKits.length,
+        forceRefresh
+      );
+      if (mySeq !== this.requestSeq) {
+        return;
       }
+      this.totalCount = page.totalCount;
+      this.loadedKits = reset
+        ? page.items
+        : this.catalogRepo.mergePages(this.loadedKits, page.items);
+      this.syncedRemoteKey = `${targetChipId}|${targetSearch}`;
     } catch (err) {
+      if (mySeq !== this.requestSeq) {
+        return;
+      }
       const e: Error = err as Error;
       this.errorMessage = e.message && e.message.length > 0 ? e.message : '加载模型目录失败，请检查网络连接';
     } finally {
-      this.isLoading = false;
-      this.isLoadingMore = false;
+      if (mySeq === this.requestSeq) {
+        this.isLoading = false;
+        this.isLoadingMore = false;
+      }
     }
   }
 
@@ -148,18 +156,6 @@ struct Index {
       coverUrl: rec.coverUrl
     };
     this.pageStack.pushPathByName('BuildWorkbenchPage', param);
-  }
-
-  private getKitCoverUrl(kit: DiscoverKitSummary): string {
-    const raw: string | null = kit.cover_image_url ? kit.cover_image_url : kit.box_art_url;
-    return VedaApiService.instance.getMediaUrl(raw, 'kit-images', 600);
-  }
-
-  private getKitLineLabel(kit: DiscoverKitSummary): string {
-    if (!kit.product_line) {
-      return 'KIT';
-    }
-    return kit.product_line.short_name ? kit.product_line.short_name : kit.product_line.name;
   }
 
   private getKitSavedCutCount(kitId: string): number {
@@ -292,11 +288,11 @@ struct Index {
   }
 
   @Builder
-  private buildKitCard(kit: DiscoverKitSummary) {
+  private buildKitCard(entry: IndexedCatalogKit) {
     Column() {
-      // Aspect-ratio locked cover (zero CLS)
+      // Aspect-ratio locked cover (zero CLS, pre-resolved coverThumbUrl & lineLabel)
       Stack({ alignContent: Alignment.TopStart }) {
-        Image(this.getKitCoverUrl(kit))
+        Image(entry.coverThumbUrl)
           .width('100%')
           .aspectRatio(1.0)
           .objectFit(ImageFit.Cover)
@@ -304,7 +300,7 @@ struct Index {
           .backgroundColor(this.appState.surfaceSubtle())
 
         Row({ space: 4 }) {
-          Text(this.getKitLineLabel(kit))
+          Text(entry.lineLabel)
             .fontSize(11)
             .fontWeight(FontWeight.Bold)
             .fontColor('#FFFFFF')
@@ -312,13 +308,13 @@ struct Index {
             .borderRadius(Radius.sm)
             .backgroundColor('rgba(15, 23, 42, 0.78)')
 
-          if (this.getKitSavedCutCount(kit.id) > 0) {
+          if (this.getKitSavedCutCount(entry.kit.id) > 0) {
             Row({ space: 2 }) {
               Image($r('app.media.ic_check'))
                 .width(10)
                 .height(10)
                 .fillColor('#FFFFFF')
-              Text(`${this.getKitSavedCutCount(kit.id)}`)
+              Text(`${this.getKitSavedCutCount(entry.kit.id)}`)
                 .fontSize(11)
                 .fontWeight(FontWeight.Bold)
                 .fontColor('#FFFFFF')
@@ -334,7 +330,7 @@ struct Index {
       .width('100%')
 
       Column({ space: 4 }) {
-        Text(kit.name)
+        Text(entry.kit.name)
           .fontSize(TypeScale.label + 1)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.appState.textPrimary())
@@ -344,7 +340,7 @@ struct Index {
           .height(38)
 
         Row({ space: Spacing.sm }) {
-          Text(kit.total_parts_count > 0 ? `${kit.total_parts_count} 零件` : '仅说明书')
+          Text(entry.kit.total_parts_count > 0 ? `${entry.kit.total_parts_count} 零件` : '仅说明书')
             .fontSize(TypeScale.caption)
             .fontColor(this.appState.textSecondary())
             .fontFeature("'tnum' 1")
@@ -377,7 +373,7 @@ struct Index {
     })
     .animation({ duration: MotionTokens.fast, curve: Curve.EaseOut })
     .onClick(() => {
-      this.openKitDetail(kit.id, kit.name, this.getKitLineLabel(kit), this.getKitCoverUrl(kit));
+      this.openKitDetail(entry.kit.id, entry.kit.name, entry.lineLabel, entry.coverThumbUrl);
     })
   }
 
@@ -434,8 +430,8 @@ struct Index {
             }
 
             // Search Bar (46vp tall)
-            Search({ value: this.searchText, placeholder: '搜索高达型号、HG/RG/MG、货号...' })
-              .height(46)
+            Search({ value: this.searchText, placeholder: '搜索高达型号、HG/RG/MG/MGSD、货号...' })
+              .height(SEARCH_BAR_HEIGHT_VP)
               .backgroundColor(this.appState.card())
               .border({ width: 1, color: this.appState.border(), radius: Radius.lg })
               .placeholderColor(this.appState.textMuted())
@@ -443,10 +439,15 @@ struct Index {
               .searchIcon({ color: this.appState.textMuted() })
               .onChange((val: string) => {
                 this.searchText = val;
+                if (val.trim().length === 0) {
+                  this.loadKits(true, false);
+                } else {
+                  this.scheduleDebouncedSearch();
+                }
               })
               .onSubmit((val: string) => {
                 this.searchText = val;
-                this.loadKits(true);
+                this.loadKits(true, false);
               })
 
             // Quick-Test Featured Mode Strip
@@ -465,7 +466,7 @@ struct Index {
 
               Scroll() {
                 Row({ space: Spacing.sm }) {
-                  ForEach(QUICK_DEMO_KITS, (demo: QuickDemoKit) => {
+                  ForEach(QUICK_DEMO_KITS, (demo: QuickDemoKitSpec) => {
                     Column({ space: 3 }) {
                       Row({ space: 6 }) {
                         Text(demo.line)
@@ -502,7 +503,7 @@ struct Index {
                     .onClick(() => {
                       this.openKitDetail(demo.kitId, `${demo.line} ${demo.shortName}`, demo.line, '');
                     })
-                  }, (demo: QuickDemoKit) => demo.kitId)
+                  }, (demo: QuickDemoKitSpec) => demo.kitId)
                 }
               }
               .scrollable(ScrollDirection.Horizontal)
@@ -511,10 +512,10 @@ struct Index {
             }
             .width('100%')
 
-            // Horizontal Filter Chips
+            // Declarative Horizontal Filter Chips
             Scroll() {
               Row({ space: Spacing.sm }) {
-                ForEach(FILTER_CHIPS, (chip: FilterChipItem) => {
+                ForEach(CATALOG_FILTER_CHIPS, (chip: CatalogFilterChip) => {
                   Button({ type: ButtonType.Capsule }) {
                     Text(chip.label)
                       .fontSize(TypeScale.label)
@@ -522,18 +523,20 @@ struct Index {
                       .fontColor(this.activeChipId === chip.id ? '#FFFFFF' : this.appState.textSecondary())
                       .padding({ left: 12, right: 12 })
                   }
-                  .height(38)
+                  .height(FILTER_CHIP_HEIGHT_VP)
                   .backgroundColor(this.activeChipId === chip.id ? this.appState.navy() : this.appState.card())
                   .border({
                     width: 1,
                     color: this.activeChipId === chip.id ? this.appState.navy() : this.appState.border()
                   })
                   .onClick(() => {
-                    HapticHelper.lightTap();
-                    this.activeChipId = chip.id;
-                    this.loadKits(true);
+                    if (this.activeChipId !== chip.id) {
+                      HapticHelper.lightTap();
+                      this.activeChipId = chip.id;
+                      this.loadKits(true, false);
+                    }
                   })
-                }, (chip: FilterChipItem) => chip.id)
+                }, (chip: CatalogFilterChip) => chip.id)
               }
             }
             .scrollable(ScrollDirection.Horizontal)
@@ -542,13 +545,13 @@ struct Index {
 
             // Section Heading
             Row() {
-              Text(this.searchText.trim().length > 0 ? `搜索结果` : '模型目录')
+              Text(this.searchText.trim().length > 0 ? '搜索结果' : '模型目录')
                 .fontSize(TypeScale.section)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.appState.textPrimary())
               Blank()
-              if (this.totalCount > 0 && !this.isLoading) {
-                Text(`共 ${this.totalCount} 款`)
+              if ((this.isRemoteSynced() ? this.totalCount : this.getDisplayedKits().length) > 0 && !this.isLoading) {
+                Text(`共 ${this.isRemoteSynced() ? this.totalCount : this.getDisplayedKits().length} 款`)
                   .fontSize(TypeScale.caption)
                   .fontColor(this.appState.textSecondary())
                   .fontFeature("'tnum' 1")
@@ -583,7 +586,7 @@ struct Index {
                 .height(Spacing.touchMin)
                 .backgroundColor(this.appState.accent())
                 .onClick(() => {
-                  this.loadKits(true);
+                  this.loadKits(true, true);
                 })
               }
               .width('100%')
@@ -594,7 +597,7 @@ struct Index {
             }
 
             // Skeleton Grid while loading
-            if (this.isLoading) {
+            if (this.isLoading && this.getDisplayedKits().length === 0) {
               Grid() {
                 ForEach(SKELETON_INDICES, (_idx: number) => {
                   GridItem() {
@@ -606,7 +609,7 @@ struct Index {
               .columnsGap(Spacing.md)
               .rowsGap(Spacing.md)
               .width('100%')
-            } else if (this.kits.length === 0 && this.errorMessage.length === 0) {
+            } else if (this.getDisplayedKits().length === 0 && this.errorMessage.length === 0) {
               Column({ space: Spacing.sm }) {
                 Image($r('app.media.ic_search'))
                   .width(32)
@@ -618,13 +621,13 @@ struct Index {
               }
               .width('100%')
               .padding(Spacing.xxl)
-            } else if (this.kits.length > 0) {
+            } else if (this.getDisplayedKits().length > 0) {
               Grid() {
-                ForEach(this.kits, (kit: DiscoverKitSummary) => {
+                ForEach(this.getDisplayedKits(), (entry: IndexedCatalogKit) => {
                   GridItem() {
-                    this.buildKitCard(kit)
+                    this.buildKitCard(entry)
                   }
-                }, (kit: DiscoverKitSummary) => kit.id)
+                }, (entry: IndexedCatalogKit) => entry.kit.id)
               }
               .columnsTemplate('1fr 1fr')
               .columnsGap(Spacing.md)
@@ -632,7 +635,7 @@ struct Index {
               .width('100%')
 
               // Load More Footer
-              if (this.kits.length < this.totalCount) {
+              if (this.isRemoteSynced() && this.loadedKits.length < this.totalCount) {
                 Button({ type: ButtonType.Capsule }) {
                   Row({ space: Spacing.sm }) {
                     if (this.isLoadingMore) {
@@ -641,7 +644,7 @@ struct Index {
                         .height(16)
                         .color(this.appState.textPrimary())
                     }
-                    Text(this.isLoadingMore ? '正在加载更多...' : `加载更多 (${this.kits.length}/${this.totalCount})`)
+                    Text(this.isLoadingMore ? '正在加载更多...' : `加载更多 (${this.loadedKits.length}/${this.totalCount})`)
                       .fontSize(TypeScale.label)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.appState.textPrimary())
@@ -654,7 +657,7 @@ struct Index {
                 .border({ width: 1, color: this.appState.border() })
                 .margin({ top: Spacing.xs })
                 .onClick(() => {
-                  this.loadKits(false);
+                  this.loadKits(false, false);
                 })
               }
             }

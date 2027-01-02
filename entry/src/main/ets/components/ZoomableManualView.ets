@@ -1,12 +1,16 @@
 import { AppState, MotionTokens, Radius, Spacing, TypeScale } from '../theme/GunplaTheme';
 import { ManualStepRegion } from '../model/VedaModels';
-
-interface FitRect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
+import {
+  clampPanOffset,
+  clampScale,
+  computeFitRect,
+  computeFocusTransform,
+  FitRect,
+  MANUAL_ZOOM_SPEC,
+  PanOffset,
+  projectNormalizedRect,
+  ZoomTransform
+} from '../utils/ViewportGeometry';
 
 @ComponentV2
 export struct ZoomableManualView {
@@ -39,34 +43,27 @@ export struct ZoomableManualView {
   }
 
   private getFitRect(): FitRect {
-    if (this.vpW <= 0 || this.vpH <= 0 || this.natW <= 0 || this.natH <= 0) {
-      return { x: 0, y: 0, w: this.vpW, h: this.vpH };
-    }
-    const vpRatio: number = this.vpW / this.vpH;
-    const imgRatio: number = this.natW / this.natH;
-    if (imgRatio > vpRatio) {
-      const fitW: number = this.vpW;
-      const fitH: number = this.vpW / imgRatio;
-      return { x: 0, y: (this.vpH - fitH) / 2, w: fitW, h: fitH };
-    } else {
-      const fitH: number = this.vpH;
-      const fitW: number = this.vpH * imgRatio;
-      return { x: (this.vpW - fitW) / 2, y: 0, w: fitW, h: fitH };
-    }
+    return computeFitRect(this.vpW, this.vpH, this.natW, this.natH);
   }
 
   private clampPan(tx: number, ty: number, scale: number): void {
-    const rect: FitRect = this.getFitRect();
-    const maxOffsetX: number = Math.max(0, (rect.w * scale - this.vpW) / 2 + 40);
-    const maxOffsetY: number = Math.max(0, (rect.h * scale - this.vpH) / 2 + 40);
-    this.panX = Math.max(-maxOffsetX, Math.min(maxOffsetX, tx));
-    this.panY = Math.max(-maxOffsetY, Math.min(maxOffsetY, ty));
+    const clamped: PanOffset = clampPanOffset(
+      tx,
+      ty,
+      scale,
+      this.getFitRect(),
+      this.vpW,
+      this.vpH,
+      MANUAL_ZOOM_SPEC
+    );
+    this.panX = clamped.x;
+    this.panY = clamped.y;
   }
 
   private resetTransform(animated: boolean): void {
     const apply = (): void => {
-      this.zoomScale = 1.0;
-      this.baseScale = 1.0;
+      this.zoomScale = MANUAL_ZOOM_SPEC.minScale;
+      this.baseScale = MANUAL_ZOOM_SPEC.minScale;
       this.panX = 0;
       this.panY = 0;
       this.basePanX = 0;
@@ -80,26 +77,31 @@ export struct ZoomableManualView {
   }
 
   private toggleDoubleTapZoom(): void {
-    if (this.zoomScale > 1.2) {
+    if (this.zoomScale > MANUAL_ZOOM_SPEC.doubleTapResetThreshold) {
       this.resetTransform(true);
       return;
     }
-    const targetScale: number = 2.2;
-    const rect: FitRect = this.getFitRect();
-    let targetPanX: number = 0;
-    let targetPanY: number = 0;
-    if (this.highlightRegion) {
-      const cx: number = rect.x + (this.highlightRegion.x + this.highlightRegion.w / 2) * rect.w;
-      const cy: number = rect.y + (this.highlightRegion.y + this.highlightRegion.h / 2) * rect.h;
-      targetPanX = (this.vpW / 2 - cx) * targetScale;
-      targetPanY = (this.vpH / 2 - cy) * targetScale;
-    }
+    const transform: ZoomTransform = this.highlightRegion
+      ? computeFocusTransform(
+        this.highlightRegion.x,
+        this.highlightRegion.y,
+        this.highlightRegion.w,
+        this.highlightRegion.h,
+        this.vpW,
+        this.vpH,
+        this.natW,
+        this.natH,
+        MANUAL_ZOOM_SPEC
+      )
+      : { scale: MANUAL_ZOOM_SPEC.focusScale, panX: 0, panY: 0 };
+
     this.getUIContext().animateTo({ duration: MotionTokens.focusZoom, curve: Curve.EaseOut }, () => {
-      this.zoomScale = targetScale;
-      this.baseScale = targetScale;
-      this.clampPan(targetPanX, targetPanY, targetScale);
-      this.basePanX = this.panX;
-      this.basePanY = this.panY;
+      this.zoomScale = transform.scale;
+      this.baseScale = transform.scale;
+      this.panX = transform.panX;
+      this.panY = transform.panY;
+      this.basePanX = transform.panX;
+      this.basePanY = transform.panY;
     });
   }
 
@@ -108,13 +110,14 @@ export struct ZoomableManualView {
     if (!r) {
       return { x: 0, y: 0, w: 0, h: 0 };
     }
-    const fit: FitRect = this.getFitRect();
-    return {
-      x: fit.x + r.x * fit.w,
-      y: fit.y + r.y * fit.h,
-      w: Math.max(8, r.w * fit.w),
-      h: Math.max(8, r.h * fit.h)
-    };
+    return projectNormalizedRect(
+      r.x,
+      r.y,
+      r.w,
+      r.h,
+      this.getFitRect(),
+      MANUAL_ZOOM_SPEC.minBoxSizeVp
+    );
   }
 
   build() {
@@ -205,7 +208,7 @@ export struct ZoomableManualView {
       }
 
       // Reset zoom floating pill (only visible when zoomed)
-      if (this.zoomScale > 1.06) {
+      if (this.zoomScale > MANUAL_ZOOM_SPEC.headerResetThreshold) {
         Button({ type: ButtonType.Capsule }) {
           Row({ space: 4 }) {
             Image($r('app.media.ic_fit'))
@@ -261,7 +264,7 @@ export struct ZoomableManualView {
             this.baseScale = this.zoomScale;
           })
           .onActionUpdate((event: GestureEvent) => {
-            const nextScale: number = Math.max(1.0, Math.min(4.0, this.baseScale * event.scale));
+            const nextScale: number = clampScale(this.baseScale * event.scale, MANUAL_ZOOM_SPEC);
             this.zoomScale = nextScale;
             this.clampPan(this.panX, this.panY, nextScale);
           })
@@ -269,7 +272,7 @@ export struct ZoomableManualView {
             this.baseScale = this.zoomScale;
             this.basePanX = this.panX;
             this.basePanY = this.panY;
-            if (this.zoomScale < 1.04) {
+            if (this.zoomScale < MANUAL_ZOOM_SPEC.snapBackThreshold) {
               this.resetTransform(true);
             }
           }),
@@ -279,7 +282,7 @@ export struct ZoomableManualView {
             this.basePanY = this.panY;
           })
           .onActionUpdate((event: GestureEvent) => {
-            if (this.zoomScale <= 1.02) {
+            if (this.zoomScale <= MANUAL_ZOOM_SPEC.activePanScaleThreshold) {
               return;
             }
             this.clampPan(this.basePanX + event.offsetX, this.basePanY + event.offsetY, this.zoomScale);

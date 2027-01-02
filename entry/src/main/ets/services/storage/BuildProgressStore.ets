@@ -4,9 +4,9 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { AppState } from '../../theme/GunplaTheme';
 import { AppLogger } from '../../utils/AppLogger';
 import { normalizeMediaUrl } from '../network/VedaApiService';
+import { KitStructureResolver } from '../build/KitStructureResolver';
 import {
   KitSection,
-  KitSectionPart,
   KitStructure,
   PersistedKitRecordJson,
   PersistedSettingsJson,
@@ -18,6 +18,8 @@ const LOG_TAG: string = 'BuildProgressStore';
 const STORE_NAME: string = 'gunpla_mate_store';
 const KEY_RECORDS: string = 'kit_build_records_v1';
 const KEY_SETTINGS: string = 'app_settings_v1';
+const MAX_STORED_RECORDS: number = 100;
+const EMPTY_CUT_SET: Set<string> = new Set<string>();
 
 @ObservedV2
 export class KitBuildRecord {
@@ -34,6 +36,8 @@ export class KitBuildRecord {
   @Trace currentSectionId: string = '';
   @Trace elapsedSeconds: number = 0;
   @Trace lastOpenedAt: number = 0;
+
+  private cutIdSet: Set<string> = new Set<string>();
 
   constructor(
     kitId: string,
@@ -52,6 +56,49 @@ export class KitBuildRecord {
     this.totalSteps = totalSteps;
     this.totalPages = totalPages;
     this.lastOpenedAt = Date.now();
+  }
+
+  hasCutPart(partId: string): boolean {
+    return this.cutIdSet.has(partId);
+  }
+
+  getCutSet(): Set<string> {
+    return this.cutIdSet;
+  }
+
+  replaceCutPartIds(ids: string[]): void {
+    const nextIds: string[] = [];
+    const nextSet: Set<string> = new Set<string>();
+    for (let i: number = 0; i < ids.length; i++) {
+      const id: string = ids[i];
+      if (!nextSet.has(id)) {
+        nextSet.add(id);
+        nextIds.push(id);
+      }
+    }
+    this.cutIdSet = nextSet;
+    this.cutPartIds = nextIds;
+  }
+
+  toggleCutPart(partId: string): boolean {
+    const nowCut: boolean = !this.cutIdSet.has(partId);
+    const nextIds: string[] = [];
+    if (nowCut) {
+      for (let i: number = 0; i < this.cutPartIds.length; i++) {
+        nextIds.push(this.cutPartIds[i]);
+      }
+      nextIds.push(partId);
+      this.cutIdSet.add(partId);
+    } else {
+      for (let i: number = 0; i < this.cutPartIds.length; i++) {
+        if (this.cutPartIds[i] !== partId) {
+          nextIds.push(this.cutPartIds[i]);
+        }
+      }
+      this.cutIdSet.delete(partId);
+    }
+    this.cutPartIds = nextIds;
+    return nowCut;
   }
 
   toJson(): PersistedKitRecordJson {
@@ -86,13 +133,9 @@ export class KitBuildRecord {
       raw.totalSteps,
       raw.totalPages
     );
-    const ids: string[] = [];
     if (Array.isArray(raw.cutPartIds)) {
-      for (let i: number = 0; i < raw.cutPartIds.length; i++) {
-        ids.push(raw.cutPartIds[i]);
-      }
+      rec.replaceCutPartIds(raw.cutPartIds);
     }
-    rec.cutPartIds = ids;
     rec.currentStepIndex = raw.currentStepIndex >= 0 ? raw.currentStepIndex : 0;
     rec.currentPageIndex = raw.currentPageIndex >= 0 ? raw.currentPageIndex : 0;
     rec.currentSectionId = raw.currentSectionId ? raw.currentSectionId : '';
@@ -108,6 +151,7 @@ export class BuildProgressStore {
 
   @Trace version: number = 0;
   private records: KitBuildRecord[] = [];
+  private recordsById: Map<string, KitBuildRecord> = new Map<string, KitBuildRecord>();
   private pref: preferences.Preferences | null = null;
   private initialized: boolean = false;
 
@@ -134,6 +178,18 @@ export class BuildProgressStore {
     this.version = this.version + 1;
   }
 
+  private rebuildRecordIndex(): void {
+    if (this.records.length > MAX_STORED_RECORDS) {
+      this.records.sort((a: KitBuildRecord, b: KitBuildRecord): number => b.lastOpenedAt - a.lastOpenedAt);
+      this.records = this.records.slice(0, MAX_STORED_RECORDS);
+    }
+    const map: Map<string, KitBuildRecord> = new Map<string, KitBuildRecord>();
+    for (let i: number = 0; i < this.records.length; i++) {
+      map.set(this.records[i].kitId, this.records[i]);
+    }
+    this.recordsById = map;
+  }
+
   private loadRecordsFromPref(): void {
     if (!this.pref) {
       return;
@@ -150,10 +206,12 @@ export class BuildProgressStore {
         }
       }
       this.records = next;
+      this.rebuildRecordIndex();
     } catch (e) {
       const err: BusinessError = e as BusinessError;
       AppLogger.warn(LOG_TAG, 'loadRecordsFromPref failed: %{public}s', err.message);
       this.records = [];
+      this.recordsById.clear();
     }
   }
 
@@ -225,12 +283,12 @@ export class BuildProgressStore {
   }
 
   getRecord(kitId: string): KitBuildRecord | undefined {
-    for (let i: number = 0; i < this.records.length; i++) {
-      if (this.records[i].kitId === kitId) {
-        return this.records[i];
-      }
-    }
-    return undefined;
+    return this.recordsById.get(kitId);
+  }
+
+  getCutSet(kitId: string): Set<string> {
+    const rec: KitBuildRecord | undefined = this.recordsById.get(kitId);
+    return rec ? rec.getCutSet() : EMPTY_CUT_SET;
   }
 
   ensureKitRecord(
@@ -242,6 +300,7 @@ export class BuildProgressStore {
     totalSteps: number,
     totalPages: number
   ): KitBuildRecord {
+    const normalizedCover: string = coverUrl.length > 0 ? normalizeMediaUrl(coverUrl) : '';
     const existing: KitBuildRecord | undefined = this.getRecord(kitId);
     if (existing) {
       if (kitName.length > 0) {
@@ -250,8 +309,8 @@ export class BuildProgressStore {
       if (lineShortName.length > 0) {
         existing.lineShortName = lineShortName;
       }
-      if (coverUrl.length > 0) {
-        existing.coverUrl = coverUrl;
+      if (normalizedCover.length > 0) {
+        existing.coverUrl = normalizedCover;
       }
       if (totalParts > 0) {
         existing.totalParts = totalParts;
@@ -271,12 +330,13 @@ export class BuildProgressStore {
       kitId,
       kitName,
       lineShortName,
-      coverUrl,
+      normalizedCover,
       totalParts,
       totalSteps,
       totalPages
     );
     this.records.push(created);
+    this.rebuildRecordIndex();
     this.persistRecords();
     this.bumpVersion();
     return created;
@@ -292,11 +352,8 @@ export class BuildProgressStore {
   }
 
   isPartCut(kitId: string, partId: string): boolean {
-    const rec: KitBuildRecord | undefined = this.getRecord(kitId);
-    if (!rec) {
-      return false;
-    }
-    return rec.cutPartIds.indexOf(partId) >= 0;
+    const rec: KitBuildRecord | undefined = this.recordsById.get(kitId);
+    return rec ? rec.hasCutPart(partId) : false;
   }
 
   togglePartCut(kitId: string, partId: string): boolean {
@@ -304,20 +361,7 @@ export class BuildProgressStore {
     if (!rec) {
       rec = this.ensureKitRecord(kitId, '', '', '', 0, 0, 0);
     }
-    const nextIds: string[] = [];
-    let removed: boolean = false;
-    for (let i: number = 0; i < rec.cutPartIds.length; i++) {
-      if (rec.cutPartIds[i] === partId) {
-        removed = true;
-      } else {
-        nextIds.push(rec.cutPartIds[i]);
-      }
-    }
-    const nowCut: boolean = !removed;
-    if (nowCut) {
-      nextIds.push(partId);
-    }
-    rec.cutPartIds = nextIds;
+    const nowCut: boolean = rec.toggleCutPart(partId);
     rec.lastOpenedAt = Date.now();
     this.persistRecords();
     this.bumpVersion();
@@ -332,43 +376,19 @@ export class BuildProgressStore {
   }
 
   getCutCount(kitId: string): number {
-    const rec: KitBuildRecord | undefined = this.getRecord(kitId);
+    const rec: KitBuildRecord | undefined = this.recordsById.get(kitId);
     return rec ? rec.cutPartIds.length : 0;
   }
 
   getRunnerStats(kitId: string, structure: KitStructure | null, runnerId: string): RunnerStats {
-    let total: number = 0;
-    let cut: number = 0;
-    if (structure) {
-      const rec: KitBuildRecord | undefined = this.getRecord(kitId);
-      const cutSet: Set<string> = new Set<string>(rec ? rec.cutPartIds : []);
-      for (let i: number = 0; i < structure.sections.length; i++) {
-        const sec: KitSection = structure.sections[i];
-        for (let j: number = 0; j < sec.parts.length; j++) {
-          const part: KitSectionPart = sec.parts[j];
-          if (part.runner_id === runnerId) {
-            total = total + 1;
-            if (cutSet.has(part.id)) {
-              cut = cut + 1;
-            }
-          }
-        }
-      }
-    }
-    return {
-      runnerId: runnerId,
-      total: total,
-      cut: cut,
-      remaining: total - cut
-    };
+    return KitStructureResolver.computeRunnerStats(structure, runnerId, this.getCutSet(kitId));
   }
 
   getSectionStats(kitId: string, section: KitSection): SectionStats {
-    const rec: KitBuildRecord | undefined = this.getRecord(kitId);
-    const cutSet: Set<string> = new Set<string>(rec ? rec.cutPartIds : []);
+    const cutSet: Set<string> = this.getCutSet(kitId);
     const total: number = section.parts.length;
     let cut: number = 0;
-    for (let i: number = 0; i < section.parts.length; i++) {
+    for (let i: number = 0; i < total; i++) {
       if (cutSet.has(section.parts[i].id)) {
         cut = cut + 1;
       }

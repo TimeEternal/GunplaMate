@@ -14,6 +14,7 @@ import {
   ManualStepRegion,
   ResolvedPartItem,
   RunnerShortcutChip,
+  RunnerStats,
   SectionStats,
   WorkbenchRouteParam
 } from '../model/VedaModels';
@@ -67,7 +68,11 @@ struct BuildWorkbenchPage {
   @Local modalPageTitle: string = '';
 
   @Local quickToast: string = '';
-  private toastTimerId: number = -1;
+  private quickToastTimerId: number = -1;
+  private cachedPanelKey: string = '';
+  private cachedPanelItems: ResolvedPartItem[] = [];
+  private cachedRunnerStatsKey: string = '';
+  private cachedRunnerStatsMap: Map<string, RunnerStats> = new Map<string, RunnerStats>();
 
   private getHostContext(): common.UIAbilityContext | undefined {
     try {
@@ -86,9 +91,9 @@ struct BuildWorkbenchPage {
 
   aboutToDisappear(): void {
     this.stopTimer();
-    if (this.toastTimerId !== -1) {
-      clearTimeout(this.toastTimerId);
-      this.toastTimerId = -1;
+    if (this.quickToastTimerId !== -1) {
+      clearTimeout(this.quickToastTimerId);
+      this.quickToastTimerId = -1;
     }
     if (this.secondsSinceFlush > 0) {
       this.store.addElapsedSeconds(this.param.kitId, this.secondsSinceFlush, true);
@@ -100,12 +105,12 @@ struct BuildWorkbenchPage {
 
   private showFeedbackToast(msg: string): void {
     this.quickToast = msg;
-    if (this.toastTimerId !== -1) {
-      clearTimeout(this.toastTimerId);
+    if (this.quickToastTimerId !== -1) {
+      clearTimeout(this.quickToastTimerId);
     }
-    this.toastTimerId = setTimeout(() => {
+    this.quickToastTimerId = setTimeout(() => {
       this.quickToast = '';
-      this.toastTimerId = -1;
+      this.quickToastTimerId = -1;
     }, 1600);
   }
 
@@ -236,10 +241,16 @@ struct BuildWorkbenchPage {
   }
 
   private getActivePanelItems(): ResolvedPartItem[] {
-    if (this.activeMode === 'steps') {
-      return KitStructureResolver.resolveStepParts(this.structure, this.getCurrentStep());
+    const key: string = `${this.param.kitId}|${this.activeMode}|${this.currentStepIndex}|${this.activeSectionId}|${this.runnerFilterId}|${this.steps.length}|${this.structure ? this.structure.sections.length : 0}`;
+    if (key === this.cachedPanelKey) {
+      return this.cachedPanelItems;
     }
-    return KitStructureResolver.resolveSectionParts(this.structure, this.getActiveSection(), this.runnerFilterId);
+    const items: ResolvedPartItem[] = this.activeMode === 'steps'
+      ? KitStructureResolver.resolveStepParts(this.structure, this.getCurrentStep())
+      : KitStructureResolver.resolveSectionParts(this.structure, this.getActiveSection(), this.runnerFilterId);
+    this.cachedPanelKey = key;
+    this.cachedPanelItems = items;
+    return items;
   }
 
   private getActivePanelEmptyText(): string {
@@ -250,9 +261,21 @@ struct BuildWorkbenchPage {
   }
 
   private getRunnerRemainingForPart(part: KitSectionPart): number {
-    const _v: number = this.store.version;
-    if (_v < 0 || !part.runner_id || part.runner_id.length === 0) {
+    const version: number = this.store.version;
+    if (version < 0 || !part.runner_id || part.runner_id.length === 0) {
       return -1;
+    }
+    const statsKey: string = `${this.param.kitId}|${version}|${this.structure ? this.structure.runners.length : 0}`;
+    if (statsKey !== this.cachedRunnerStatsKey) {
+      this.cachedRunnerStatsMap = KitStructureResolver.computeAllRunnerStats(
+        this.structure,
+        this.store.getCutSet(this.param.kitId)
+      );
+      this.cachedRunnerStatsKey = statsKey;
+    }
+    const cached: RunnerStats | undefined = this.cachedRunnerStatsMap.get(part.runner_id);
+    if (cached) {
+      return cached.remaining;
     }
     return this.store.getRunnerStats(this.param.kitId, this.structure, part.runner_id).remaining;
   }

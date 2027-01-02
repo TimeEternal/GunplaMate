@@ -8,6 +8,7 @@ import com.gunpla.mate.model.KitSection
 import com.gunpla.mate.model.KitStructure
 import com.gunpla.mate.model.RunnerStats
 import com.gunpla.mate.model.SectionStats
+import com.gunpla.mate.services.build.KitStructureResolver
 import com.gunpla.mate.services.network.normalizeMediaUrl
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,41 +16,55 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+/**
+ * Immutable reactive snapshot of user build records and settings with O(1) pre-indexed lookups
+ * and pre-built cut-part sets (eliminating transient List->Set allocations during Compose rendering).
+ */
 data class ProgressSnapshot(
     val records: List<KitBuildRecord> = emptyList(),
     val settings: AppSettings = AppSettings(),
     val version: Long = 0L
 ) {
-    fun getRecord(kitId: String): KitBuildRecord? = records.firstOrNull { it.kitId == kitId }
+    private val recordsById: Map<String, KitBuildRecord> =
+        if (records.isEmpty()) emptyMap() else records.associateBy { it.kitId }
 
-    fun getRecentRecords(): List<KitBuildRecord> = records.sortedByDescending { it.lastOpenedAt }
-
-    fun isPartCut(kitId: String, partId: String): Boolean {
-        return getRecord(kitId)?.cutPartIds?.contains(partId) == true
-    }
-
-    fun getCutCount(kitId: String): Int = getRecord(kitId)?.cutPartIds?.size ?: 0
-
-    fun getRunnerStats(kitId: String, structure: KitStructure?, runnerId: String): RunnerStats {
-        if (structure == null) return RunnerStats(runnerId, 0, 0, 0)
-        val cutSet = getRecord(kitId)?.cutPartIds?.toSet() ?: emptySet()
-        var total = 0
-        var cut = 0
-        for (sec in structure.sections) {
-            for (part in sec.parts) {
-                if (part.runnerId == runnerId) {
-                    total++
-                    if (part.id in cutSet) cut++
+    private val cutSetsByKitId: Map<String, Set<String>> =
+        if (records.isEmpty()) {
+            emptyMap()
+        } else {
+            HashMap<String, Set<String>>(records.size * 2 + 1).apply {
+                for (record in records) {
+                    put(record.kitId, if (record.cutPartIds.isEmpty()) emptySet() else record.cutPartIds.toHashSet())
                 }
             }
         }
-        return RunnerStats(runnerId, total, cut, total - cut)
+
+    private val recentRecordsSorted: List<KitBuildRecord> =
+        if (records.size <= 1) records else records.sortedByDescending { it.lastOpenedAt }
+
+    fun getRecord(kitId: String): KitBuildRecord? = recordsById[kitId]
+
+    fun getRecentRecords(): List<KitBuildRecord> = recentRecordsSorted
+
+    fun getCutSet(kitId: String): Set<String> = cutSetsByKitId[kitId] ?: emptySet()
+
+    fun isPartCut(kitId: String, partId: String): Boolean {
+        return partId in getCutSet(kitId)
+    }
+
+    fun getCutCount(kitId: String): Int = getCutSet(kitId).size
+
+    fun getRunnerStats(kitId: String, structure: KitStructure?, runnerId: String): RunnerStats {
+        return KitStructureResolver.computeRunnerStats(structure, runnerId, getCutSet(kitId))
     }
 
     fun getSectionStats(kitId: String, section: KitSection): SectionStats {
-        val cutSet = getRecord(kitId)?.cutPartIds?.toSet() ?: emptySet()
+        val cutSet = getCutSet(kitId)
         val total = section.parts.size
-        val cut = section.parts.count { it.id in cutSet }
+        var cut = 0
+        for (i in section.parts.indices) {
+            if (section.parts[i].id in cutSet) cut++
+        }
         return SectionStats(section.id, total, cut, total - cut)
     }
 }
@@ -59,8 +74,19 @@ class BuildProgressStore private constructor() {
         private const val PREFS_NAME = "gunpla_mate_store"
         private const val KEY_RECORDS = "kit_build_records_v1"
         private const val KEY_SETTINGS = "app_settings_v1"
+        const val MAX_STORED_RECORDS = 100
 
         val instance: BuildProgressStore by lazy { BuildProgressStore() }
+
+        internal fun enforceRecordsCap(
+            records: List<KitBuildRecord>,
+            maxRecords: Int = MAX_STORED_RECORDS
+        ): List<KitBuildRecord> {
+            if (records.size <= maxRecords) return records
+            return records
+                .sortedByDescending { it.lastOpenedAt }
+                .take(maxRecords)
+        }
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -76,9 +102,10 @@ class BuildProgressStore private constructor() {
         prefs = sp
         val records = runCatching {
             val raw = sp.getString(KEY_RECORDS, "[]") ?: "[]"
-            json.decodeFromString<List<KitBuildRecord>>(raw).map {
+            val decoded = json.decodeFromString<List<KitBuildRecord>>(raw).map {
                 it.copy(coverUrl = if (it.coverUrl.isNotEmpty()) normalizeMediaUrl(it.coverUrl) else "")
             }
+            enforceRecordsCap(decoded)
         }.getOrDefault(emptyList())
         val settings = runCatching {
             val raw = sp.getString(KEY_SETTINGS, "") ?: ""
@@ -108,11 +135,12 @@ class BuildProgressStore private constructor() {
         val current = _state.value
         val now = System.currentTimeMillis()
         val existing = current.getRecord(kitId)
+        val normalizedCover = if (coverUrl.isNotEmpty()) normalizeMediaUrl(coverUrl) else ""
         val updated = if (existing != null) {
             existing.copy(
                 kitName = kitName.ifEmpty { existing.kitName },
                 lineShortName = lineShortName.ifEmpty { existing.lineShortName },
-                coverUrl = coverUrl.ifEmpty { existing.coverUrl },
+                coverUrl = normalizedCover.ifEmpty { existing.coverUrl },
                 totalParts = if (totalParts > 0) totalParts else existing.totalParts,
                 totalSteps = if (totalSteps > 0) totalSteps else existing.totalSteps,
                 totalPages = if (totalPages > 0) totalPages else existing.totalPages,
@@ -123,7 +151,7 @@ class BuildProgressStore private constructor() {
                 kitId = kitId,
                 kitName = kitName,
                 lineShortName = lineShortName,
-                coverUrl = coverUrl,
+                coverUrl = normalizedCover,
                 totalParts = totalParts,
                 totalSteps = totalSteps,
                 totalPages = totalPages,
@@ -139,8 +167,9 @@ class BuildProgressStore private constructor() {
     fun togglePartCut(kitId: String, partId: String): Boolean {
         val current = _state.value
         val existing = current.getRecord(kitId) ?: ensureKitRecord(kitId, "", "", "", 0, 0, 0)
+        val existingSet = _state.value.getCutSet(kitId)
         val nowCut: Boolean
-        val nextIds = if (partId in existing.cutPartIds) {
+        val nextIds = if (partId in existingSet) {
             nowCut = false
             existing.cutPartIds.filterNot { it == partId }
         } else {
@@ -179,8 +208,9 @@ class BuildProgressStore private constructor() {
     }
 
     private fun commitRecords(nextList: List<KitBuildRecord>) {
+        val bounded = enforceRecordsCap(nextList)
         val current = _state.value
-        _state.value = current.copy(records = nextList, version = current.version + 1L)
-        prefs?.edit()?.putString(KEY_RECORDS, json.encodeToString(nextList))?.apply()
+        _state.value = current.copy(records = bounded, version = current.version + 1L)
+        prefs?.edit()?.putString(KEY_RECORDS, json.encodeToString(bounded))?.apply()
     }
 }

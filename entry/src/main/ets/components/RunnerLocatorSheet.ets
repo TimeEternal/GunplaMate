@@ -7,10 +7,23 @@ import {
   KitStructure,
   RunnerStats
 } from '../model/VedaModels';
-import { VedaApiService } from '../services/network/VedaApiService';
+import { KitStructureResolver } from '../services/build/KitStructureResolver';
+import { MediaUrlResolver } from '../services/network/VedaApiService';
 import { BuildProgressStore } from '../services/storage/BuildProgressStore';
+import {
+  clampPanOffset,
+  clampScale,
+  computeFitRect,
+  computeFocusTransform,
+  FitRect,
+  PanOffset,
+  projectNormalizedRect,
+  RUNNER_ZOOM_SPEC,
+  ZoomTransform
+} from '../utils/ViewportGeometry';
 
 interface OverlayRect {
+  regionKey: string;
   x: number;
   y: number;
   w: number;
@@ -19,13 +32,6 @@ interface OverlayRect {
   label: string;
   isFocused: boolean;
   isCut: boolean;
-}
-
-interface FitRect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
 }
 
 @ComponentV2
@@ -68,7 +74,12 @@ export struct RunnerLocatorSheet {
 
   private appState: AppState = AppState.instance;
   private store: BuildProgressStore = BuildProgressStore.instance;
+  private mediaResolver: MediaUrlResolver = MediaUrlResolver.defaultResolver;
   private hasAutoFocused: boolean = false;
+
+  // Memoized overlay cache so pinch-zoom/pan frames do zero array/Set allocations
+  private cachedOverlayKey: string = '';
+  private cachedOverlays: OverlayRect[] = [];
 
   aboutToAppear(): void {
     if (this.runner.image_width && this.runner.image_width > 0 &&
@@ -83,19 +94,16 @@ export struct RunnerLocatorSheet {
     } else if (this.allPartsOnRunner.length > 0) {
       this.focusedPartId = this.allPartsOnRunner[0].id;
     }
-    // If there are no context parts specified, show all parts on runner by default
     if (this.contextPartIds.length === 0) {
       this.showAllOnRunner = true;
     }
   }
 
   private getRunnerImageUrl(): string {
-    const raw: string | null = this.runner.image_path ? this.runner.image_path : this.runner.full_image_path;
-    return VedaApiService.instance.getMediaUrl(raw, 'kit-images', 0);
+    return this.mediaResolver.resolveRunnerImageUrl(this.runner.image_path, this.runner.full_image_path);
   }
 
   private getRunnerStats(): RunnerStats {
-    // Touch reactive version counter so ArkUI V2 updates stats on every cut toggle
     const _v: number = this.store.version;
     if (_v < 0) {
       return { runnerId: this.runner.id, total: 0, cut: 0, remaining: 0 };
@@ -128,36 +136,28 @@ export struct RunnerLocatorSheet {
   }
 
   private formatPartCode(part: KitSectionPart): string {
-    const prefix: string = this.runner.label.length > 0 ? `${this.runner.label}-` : '';
-    return `${prefix}${part.label}`;
+    return KitStructureResolver.formatPartCode(this.runner.label, part.label);
   }
 
   private getFitRect(): FitRect {
-    if (this.vpW <= 0 || this.vpH <= 0 || this.natW <= 0 || this.natH <= 0) {
-      return { x: 0, y: 0, w: this.vpW, h: this.vpH };
-    }
-    const vpRatio: number = this.vpW / this.vpH;
-    const imgRatio: number = this.natW / this.natH;
-    if (imgRatio > vpRatio) {
-      const fitW: number = this.vpW;
-      const fitH: number = this.vpW / imgRatio;
-      return { x: 0, y: (this.vpH - fitH) / 2, w: fitW, h: fitH };
-    } else {
-      const fitH: number = this.vpH;
-      const fitW: number = this.vpH * imgRatio;
-      return { x: (this.vpW - fitW) / 2, y: 0, w: fitW, h: fitH };
-    }
+    return computeFitRect(this.vpW, this.vpH, this.natW, this.natH);
   }
 
   private getOverlays(): OverlayRect[] {
-    const _v: number = this.store.version;
-    if (_v < 0 || this.vpW <= 0 || this.vpH <= 0) {
+    const version: number = this.store.version;
+    if (version < 0 || this.vpW <= 0 || this.vpH <= 0) {
       return [];
     }
+    const cacheKey: string =
+      `${this.kitId}|${this.runner.id}|${this.showAllOnRunner}|${this.focusedPartId}|${this.vpW}|${this.vpH}|${this.natW}|${this.natH}|${version}|${this.allPartsOnRunner.length}|${this.contextPartIds.length}`;
+    if (cacheKey === this.cachedOverlayKey) {
+      return this.cachedOverlays;
+    }
+
     const fit: FitRect = this.getFitRect();
     const parts: KitSectionPart[] = this.getDisplayParts();
     const rects: OverlayRect[] = [];
-    // Add non-focused parts first so focused red-box always paints on top
+    // Pass 0 draws non-focused parts; Pass 1 draws focused part on top
     for (let pass: number = 0; pass < 2; pass++) {
       for (let i: number = 0; i < parts.length; i++) {
         const p: KitSectionPart = parts[i];
@@ -169,30 +169,48 @@ export struct RunnerLocatorSheet {
           continue;
         }
         const cut: boolean = this.store.isPartCut(this.kitId, p.id);
+        const code: string = this.formatPartCode(p);
         for (let r: number = 0; r < p.runner_regions.length; r++) {
           const rg: KitRunnerRegion = p.runner_regions[r];
+          const proj: FitRect = projectNormalizedRect(
+            rg.x,
+            rg.y,
+            rg.w,
+            rg.h,
+            fit,
+            RUNNER_ZOOM_SPEC.minBoxSizeVp
+          );
           rects.push({
-            x: fit.x + rg.x * fit.w,
-            y: fit.y + rg.y * fit.h,
-            w: Math.max(18, rg.w * fit.w),
-            h: Math.max(18, rg.h * fit.h),
+            regionKey: `${p.id}_${r}`,
+            x: proj.x,
+            y: proj.y,
+            w: proj.w,
+            h: proj.h,
             partId: p.id,
-            label: this.formatPartCode(p),
+            label: code,
             isFocused: isFocused,
             isCut: cut
           });
         }
       }
     }
+    this.cachedOverlayKey = cacheKey;
+    this.cachedOverlays = rects;
     return rects;
   }
 
   private clampPan(tx: number, ty: number, scale: number): void {
-    const fit: FitRect = this.getFitRect();
-    const maxX: number = Math.max(0, (fit.w * scale - this.vpW) / 2 + 48);
-    const maxY: number = Math.max(0, (fit.h * scale - this.vpH) / 2 + 48);
-    this.panX = Math.max(-maxX, Math.min(maxX, tx));
-    this.panY = Math.max(-maxY, Math.min(maxY, ty));
+    const clamped: PanOffset = clampPanOffset(
+      tx,
+      ty,
+      scale,
+      this.getFitRect(),
+      this.vpW,
+      this.vpH,
+      RUNNER_ZOOM_SPEC
+    );
+    this.panX = clamped.x;
+    this.panY = clamped.y;
   }
 
   private focusOnPart(partId: string, animated: boolean): void {
@@ -209,19 +227,25 @@ export struct RunnerLocatorSheet {
       return;
     }
     const rg: KitRunnerRegion = targetPart.runner_regions[0];
-    const fit: FitRect = this.getFitRect();
-    const cx: number = fit.x + (rg.x + rg.w / 2) * fit.w;
-    const cy: number = fit.y + (rg.y + rg.h / 2) * fit.h;
-    const targetScale: number = 2.25;
-    const targetPanX: number = (this.vpW / 2 - cx) * targetScale;
-    const targetPanY: number = (this.vpH / 2 - cy) * targetScale;
+    const transform: ZoomTransform = computeFocusTransform(
+      rg.x,
+      rg.y,
+      rg.w,
+      rg.h,
+      this.vpW,
+      this.vpH,
+      this.natW,
+      this.natH,
+      RUNNER_ZOOM_SPEC
+    );
 
     const apply = (): void => {
-      this.zoomScale = targetScale;
-      this.baseScale = targetScale;
-      this.clampPan(targetPanX, targetPanY, targetScale);
-      this.basePanX = this.panX;
-      this.basePanY = this.panY;
+      this.zoomScale = transform.scale;
+      this.baseScale = transform.scale;
+      this.panX = transform.panX;
+      this.panY = transform.panY;
+      this.basePanX = transform.panX;
+      this.basePanY = transform.panY;
     };
     if (animated) {
       this.getUIContext().animateTo({ duration: MotionTokens.focusZoom, curve: Curve.EaseOut }, apply);
@@ -232,8 +256,8 @@ export struct RunnerLocatorSheet {
 
   private resetZoom(animated: boolean): void {
     const apply = (): void => {
-      this.zoomScale = 1.0;
-      this.baseScale = 1.0;
+      this.zoomScale = RUNNER_ZOOM_SPEC.minScale;
+      this.baseScale = RUNNER_ZOOM_SPEC.minScale;
       this.panX = 0;
       this.panY = 0;
       this.basePanX = 0;
@@ -264,7 +288,6 @@ export struct RunnerLocatorSheet {
       this.resetZoom(true);
       return;
     }
-    // Auto-advance to the next uncut part in current context on the same runner
     HapticHelper.softTick();
     const displayList: KitSectionPart[] = this.getDisplayParts();
     for (let i: number = 0; i < displayList.length; i++) {
@@ -317,7 +340,7 @@ export struct RunnerLocatorSheet {
               .width(14)
               .height(14)
               .fillColor(this.appState.textPrimary())
-            Text(this.zoomScale > 1.15 ? '全图' : '聚焦')
+            Text(this.zoomScale > RUNNER_ZOOM_SPEC.headerResetThreshold ? '全图' : '聚焦')
               .fontSize(TypeScale.caption)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.appState.textPrimary())
@@ -327,10 +350,10 @@ export struct RunnerLocatorSheet {
         .height(Spacing.touchMin)
         .backgroundColor(this.appState.surfaceSubtle())
         .border({ width: 1, color: this.appState.border() })
-        .accessibilityText(this.zoomScale > 1.15 ? '显示板件全图' : '聚焦当前零件')
+        .accessibilityText(this.zoomScale > RUNNER_ZOOM_SPEC.headerResetThreshold ? '显示板件全图' : '聚焦当前零件')
         .onClick(() => {
           HapticHelper.lightTap();
-          if (this.zoomScale > 1.15) {
+          if (this.zoomScale > RUNNER_ZOOM_SPEC.headerResetThreshold) {
             this.resetZoom(true);
           } else if (this.focusedPartId.length > 0) {
             this.focusOnPart(this.focusedPartId, true);
@@ -442,17 +465,20 @@ export struct RunnerLocatorSheet {
                 })
             }
 
-            // Highlight Overlays (boxes)
+            // Highlight Overlays (stable ForEach keys — never torn down during pinch-zoom;
+            // Deuteranopia-safe dashed border for uncut siblings vs solid border for focused/cut)
             ForEach(this.getOverlays(), (ov: OverlayRect) => {
               Column()
                 .position({ x: ov.x, y: ov.y })
                 .width(ov.w)
                 .height(ov.h)
                 .border({
-                  width: (ov.isFocused ? 2.5 : (ov.isCut ? 1.5 : 2)) / Math.max(1, this.zoomScale * 0.6),
+                  width: (ov.isFocused ? 2.6 : (ov.isCut ? 1.8 : 2.0)) /
+                    Math.max(1, this.zoomScale * RUNNER_ZOOM_SPEC.strokeScaleDamping),
                   color: ov.isFocused
                     ? this.appState.accentHighlight()
                     : (ov.isCut ? this.appState.emerald() : this.appState.amberStroke()),
+                  style: (!ov.isFocused && !ov.isCut) ? BorderStyle.Dashed : BorderStyle.Solid,
                   radius: 3
                 })
                 .backgroundColor(ov.isFocused
@@ -463,40 +489,48 @@ export struct RunnerLocatorSheet {
                   this.statusHint = '';
                   this.focusOnPart(ov.partId, true);
                 })
-            }, (ov: OverlayRect) => `box_${ov.partId}_${ov.x.toFixed(1)}_${ov.y.toFixed(1)}_${ov.isFocused}_${ov.isCut}_${this.zoomScale.toFixed(2)}`)
+            }, (ov: OverlayRect) => `box_${ov.regionKey}_${ov.isFocused}_${ov.isCut}`)
 
-            // Single-line Floating Labels (sibling of box so label NEVER wraps inside narrow ov.w!)
+            // Single-line Floating Labels & Deuteranopia Check Badges (stable ForEach keys)
             ForEach(this.getOverlays(), (ov: OverlayRect) => {
-              if (ov.isFocused || !this.showAllOnRunner) {
+              if (ov.isFocused || !this.showAllOnRunner || ov.isCut) {
                 Row({ space: 2 }) {
                   if (ov.isCut) {
                     Image($r('app.media.ic_check'))
                       .width(8)
                       .height(8)
                       .fillColor('#FFFFFF')
+                  } else if (ov.isFocused) {
+                    Image($r('app.media.ic_crosshair'))
+                      .width(8)
+                      .height(8)
+                      .fillColor('#FFFFFF')
                   }
-                  Text(ov.label)
-                    .fontSize(9)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor('#FFFFFF')
-                    .maxLines(1)
-                    .fontFeature("'tnum' 1")
+                  if (ov.isFocused || !this.showAllOnRunner) {
+                    Text(ov.label)
+                      .fontSize(9)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor('#FFFFFF')
+                      .maxLines(1)
+                      .fontFeature("'tnum' 1")
+                  }
                 }
                 .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                 .borderRadius(3)
+                .border({ width: 0.75, color: 'rgba(255, 255, 255, 0.4)' })
                 .backgroundColor(ov.isFocused
                   ? this.appState.accentHighlight()
                   : (ov.isCut ? this.appState.emerald() : '#B45309'))
-                .position({ x: ov.x, y: Math.max(2, ov.y - 14) })
+                .position({ x: ov.x, y: Math.max(2, ov.y - 15) })
                 .scale({
-                  x: 1 / Math.max(1, this.zoomScale * 0.65),
-                  y: 1 / Math.max(1, this.zoomScale * 0.65),
+                  x: 1 / Math.max(1, this.zoomScale * RUNNER_ZOOM_SPEC.badgeScaleDamping),
+                  y: 1 / Math.max(1, this.zoomScale * RUNNER_ZOOM_SPEC.badgeScaleDamping),
                   centerX: 0,
                   centerY: '100%'
                 })
                 .hitTestBehavior(HitTestMode.None)
               }
-            }, (ov: OverlayRect) => `lbl_${ov.partId}_${ov.x.toFixed(1)}_${ov.y.toFixed(1)}_${ov.isFocused}_${ov.isCut}_${this.zoomScale.toFixed(2)}`)
+            }, (ov: OverlayRect) => `lbl_${ov.regionKey}_${ov.isFocused}_${ov.isCut}_${this.showAllOnRunner}`)
           }
           .width('100%')
           .height('100%')
@@ -530,34 +564,51 @@ export struct RunnerLocatorSheet {
           }
         }
 
-        // Legend Strip
+        // Deuteranopia-safe Legend Strip (shape + icon + color)
         Row({ space: Spacing.md }) {
           Row({ space: 4 }) {
-            Column()
-              .width(8)
-              .height(8)
-              .borderRadius(2)
-              .backgroundColor(this.appState.accentHighlight())
+            Stack({ alignContent: Alignment.Center }) {
+              Image($r('app.media.ic_crosshair'))
+                .width(8)
+                .height(8)
+                .fillColor('#FFFFFF')
+            }
+            .width(12)
+            .height(12)
+            .borderRadius(3)
+            .border({ width: 1, color: '#FFFFFF' })
+            .backgroundColor(this.appState.accentHighlight())
+
             Text('当前零件')
               .fontSize(11)
               .fontColor('#FFFFFF')
           }
           Row({ space: 4 }) {
             Column()
-              .width(8)
-              .height(8)
-              .borderRadius(2)
-              .backgroundColor(this.appState.amberStroke())
+              .width(11)
+              .height(11)
+              .border({
+                width: 1.5,
+                color: this.appState.amberStroke(),
+                style: BorderStyle.Dashed,
+                radius: 2
+              })
             Text('同板件待剪')
               .fontSize(11)
               .fontColor('#FFFFFF')
           }
           Row({ space: 4 }) {
-            Column()
-              .width(8)
-              .height(8)
-              .borderRadius(2)
-              .backgroundColor(this.appState.emerald())
+            Stack({ alignContent: Alignment.Center }) {
+              Image($r('app.media.ic_check'))
+                .width(8)
+                .height(8)
+                .fillColor('#FFFFFF')
+            }
+            .width(12)
+            .height(12)
+            .borderRadius(3)
+            .backgroundColor(this.appState.emerald())
+
             Text('已剪')
               .fontSize(11)
               .fontColor('#FFFFFF')
@@ -565,7 +616,7 @@ export struct RunnerLocatorSheet {
         }
         .padding({ left: 10, right: 10, top: 4, bottom: 4 })
         .borderRadius(Radius.pill)
-        .backgroundColor('rgba(9, 13, 18, 0.72)')
+        .backgroundColor('rgba(9, 13, 18, 0.78)')
         .position({ x: Spacing.md, y: Spacing.sm })
         .hitTestBehavior(HitTestMode.None)
 
@@ -602,7 +653,7 @@ export struct RunnerLocatorSheet {
           GestureMode.Parallel,
           TapGesture({ count: 2 })
             .onAction(() => {
-              if (this.zoomScale > 1.2) {
+              if (this.zoomScale > RUNNER_ZOOM_SPEC.doubleTapResetThreshold) {
                 this.resetZoom(true);
               } else if (this.focusedPartId.length > 0) {
                 this.focusOnPart(this.focusedPartId, true);
@@ -613,7 +664,7 @@ export struct RunnerLocatorSheet {
               this.baseScale = this.zoomScale;
             })
             .onActionUpdate((event: GestureEvent) => {
-              const nextScale: number = Math.max(1.0, Math.min(4.5, this.baseScale * event.scale));
+              const nextScale: number = clampScale(this.baseScale * event.scale, RUNNER_ZOOM_SPEC);
               this.zoomScale = nextScale;
               this.clampPan(this.panX, this.panY, nextScale);
             })
@@ -628,7 +679,7 @@ export struct RunnerLocatorSheet {
               this.basePanY = this.panY;
             })
             .onActionUpdate((event: GestureEvent) => {
-              if (this.zoomScale <= 1.02) {
+              if (this.zoomScale <= RUNNER_ZOOM_SPEC.activePanScaleThreshold) {
                 return;
               }
               this.clampPan(this.basePanX + event.offsetX, this.basePanY + event.offsetY, this.zoomScale);
@@ -642,7 +693,6 @@ export struct RunnerLocatorSheet {
 
       // Bottom Thumb-Zone Action Dock
       Column({ space: Spacing.sm }) {
-        // Quick-switch chips for parts on this runner
         Scroll() {
           Row({ space: Spacing.sm }) {
             ForEach(this.getDisplayParts(), (p: KitSectionPart) => {
@@ -692,10 +742,9 @@ export struct RunnerLocatorSheet {
         // Focused part summary + Single Primary CTA
         if (this.getFocusedPart()) {
           Row({ space: Spacing.md }) {
-            // 56x56 part close-up preview
             Stack({ alignContent: Alignment.Center }) {
               if (this.getFocusedPart()!.preview_image_path) {
-                Image(VedaApiService.instance.getMediaUrl(this.getFocusedPart()!.preview_image_path, 'kit-images', 0))
+                Image(this.mediaResolver.resolvePartPreviewUrl(this.getFocusedPart()!.preview_image_path))
                   .width(56)
                   .height(56)
                   .objectFit(ImageFit.Cover)
@@ -734,7 +783,7 @@ export struct RunnerLocatorSheet {
               }
               Text(this.store.version >= 0 && this.store.isPartCut(this.kitId, this.getFocusedPart()!.id)
                 ? '已标记剪下'
-                : '点选图中橙框可切换同板件零件')
+                : '点选图中虚线框可切换同板件零件')
                 .fontSize(TypeScale.caption)
                 .fontColor(this.appState.textSecondary())
                 .maxLines(1)
@@ -743,7 +792,6 @@ export struct RunnerLocatorSheet {
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
 
-            // Primary CTA (48vp tall)
             Button({ type: ButtonType.Capsule }) {
               Row({ space: 6 }) {
                 Image($r('app.media.ic_check'))

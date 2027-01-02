@@ -6,81 +6,194 @@ import {
   KitSectionPart,
   KitStructure,
   ResolvedPartItem,
-  RunnerShortcutChip
+  RunnerShortcutChip,
+  RunnerStats
 } from '../../model/VedaModels';
 import { BuildProgressStore } from '../storage/BuildProgressStore';
 
+const MAX_INDEXED_STRUCTURES: number = 8;
+
+interface CachedStructureEntry {
+  source: KitStructure;
+  index: KitStructureIndex;
+}
+
+class KitStructureIndex {
+  readonly runnersById: Map<string, KitRunner> = new Map<string, KitRunner>();
+  readonly sectionsById: Map<string, KitSection> = new Map<string, KitSection>();
+  readonly partsById: Map<string, KitSectionPart> = new Map<string, KitSectionPart>();
+  readonly sectionNameByPartId: Map<string, string> = new Map<string, string>();
+  readonly partsByRunnerId: Map<string, KitSectionPart[]> = new Map<string, KitSectionPart[]>();
+  readonly runnerIds: string[] = [];
+  readonly totalPartsCount: number;
+
+  constructor(structure: KitStructure) {
+    for (let i: number = 0; i < structure.runners.length; i++) {
+      const r: KitRunner = structure.runners[i];
+      this.runnersById.set(r.id, r);
+      this.runnerIds.push(r.id);
+    }
+
+    let count: number = 0;
+    for (let s: number = 0; s < structure.sections.length; s++) {
+      const sec: KitSection = structure.sections[s];
+      this.sectionsById.set(sec.id, sec);
+      count = count + sec.parts.length;
+      for (let p: number = 0; p < sec.parts.length; p++) {
+        const part: KitSectionPart = sec.parts[p];
+        this.partsById.set(part.id, part);
+        this.sectionNameByPartId.set(part.id, sec.name);
+        if (part.runner_id && part.runner_id.length > 0) {
+          let list: KitSectionPart[] | undefined = this.partsByRunnerId.get(part.runner_id);
+          if (!list) {
+            list = [];
+            this.partsByRunnerId.set(part.runner_id, list);
+            if (!this.runnersById.has(part.runner_id)) {
+              this.runnerIds.push(part.runner_id);
+            }
+          }
+          list.push(part);
+        }
+      }
+    }
+    this.totalPartsCount = count;
+  }
+}
+
 export class KitStructureResolver {
+  private static indexSlots: CachedStructureEntry[] = [];
+
+  private static getIndex(structure: KitStructure | null): KitStructureIndex | null {
+    if (!structure) {
+      return null;
+    }
+    for (let i: number = 0; i < KitStructureResolver.indexSlots.length; i++) {
+      if (KitStructureResolver.indexSlots[i].source === structure) {
+        return KitStructureResolver.indexSlots[i].index;
+      }
+    }
+    const built: KitStructureIndex = new KitStructureIndex(structure);
+    if (KitStructureResolver.indexSlots.length >= MAX_INDEXED_STRUCTURES) {
+      KitStructureResolver.indexSlots.shift();
+    }
+    KitStructureResolver.indexSlots.push({ source: structure, index: built });
+    return built;
+  }
+
+  static formatPartCode(runnerLabel: string, partLabel: string): string {
+    return runnerLabel.length > 0 ? `${runnerLabel}-${partLabel}` : partLabel;
+  }
+
   static findRunnerById(structure: KitStructure | null, runnerId: string | null): KitRunner | null {
     if (!structure || !runnerId || runnerId.length === 0) {
       return null;
     }
-    for (let i: number = 0; i < structure.runners.length; i++) {
-      if (structure.runners[i].id === runnerId) {
-        return structure.runners[i];
-      }
+    const idx: KitStructureIndex | null = KitStructureResolver.getIndex(structure);
+    if (!idx) {
+      return null;
     }
-    return null;
+    const found: KitRunner | undefined = idx.runnersById.get(runnerId);
+    return found ? found : null;
   }
 
   static findPartById(structure: KitStructure | null, partId: string): KitSectionPart | null {
-    if (!structure) {
+    if (!structure || partId.length === 0) {
       return null;
     }
-    for (let i: number = 0; i < structure.sections.length; i++) {
-      const sec: KitSection = structure.sections[i];
-      for (let j: number = 0; j < sec.parts.length; j++) {
-        if (sec.parts[j].id === partId) {
-          return sec.parts[j];
-        }
-      }
+    const idx: KitStructureIndex | null = KitStructureResolver.getIndex(structure);
+    if (!idx) {
+      return null;
     }
-    return null;
+    const found: KitSectionPart | undefined = idx.partsById.get(partId);
+    return found ? found : null;
   }
 
   static findSectionById(structure: KitStructure | null, sectionId: string | null): KitSection | null {
     if (!structure || !sectionId || sectionId.length === 0) {
       return null;
     }
-    for (let i: number = 0; i < structure.sections.length; i++) {
-      if (structure.sections[i].id === sectionId) {
-        return structure.sections[i];
-      }
+    const idx: KitStructureIndex | null = KitStructureResolver.getIndex(structure);
+    if (!idx) {
+      return null;
     }
-    return null;
+    const found: KitSection | undefined = idx.sectionsById.get(sectionId);
+    return found ? found : null;
   }
 
   static getPartsOnRunner(structure: KitStructure | null, runnerId: string): KitSectionPart[] {
-    const parts: KitSectionPart[] = [];
-    if (!structure) {
-      return parts;
+    if (!structure || runnerId.length === 0) {
+      return [];
     }
-    for (let i: number = 0; i < structure.sections.length; i++) {
-      const sec: KitSection = structure.sections[i];
-      for (let j: number = 0; j < sec.parts.length; j++) {
-        if (sec.parts[j].runner_id === runnerId) {
-          parts.push(sec.parts[j]);
-        }
-      }
+    const idx: KitStructureIndex | null = KitStructureResolver.getIndex(structure);
+    if (!idx) {
+      return [];
     }
-    return parts;
+    const found: KitSectionPart[] | undefined = idx.partsByRunnerId.get(runnerId);
+    return found ? found : [];
   }
 
   static getTotalPartsCount(structure: KitStructure | null): number {
-    if (!structure) {
-      return 0;
+    const idx: KitStructureIndex | null = KitStructureResolver.getIndex(structure);
+    return idx ? idx.totalPartsCount : 0;
+  }
+
+  static computeRunnerStats(
+    structure: KitStructure | null,
+    runnerId: string,
+    cutSet: Set<string>
+  ): RunnerStats {
+    const parts: KitSectionPart[] = KitStructureResolver.getPartsOnRunner(structure, runnerId);
+    const total: number = parts.length;
+    let cut: number = 0;
+    for (let i: number = 0; i < total; i++) {
+      if (cutSet.has(parts[i].id)) {
+        cut = cut + 1;
+      }
     }
-    let total: number = 0;
-    for (let i: number = 0; i < structure.sections.length; i++) {
-      total = total + structure.sections[i].parts.length;
+    return {
+      runnerId: runnerId,
+      total: total,
+      cut: cut,
+      remaining: total - cut
+    };
+  }
+
+  static computeAllRunnerStats(
+    structure: KitStructure | null,
+    cutSet: Set<string>
+  ): Map<string, RunnerStats> {
+    const out: Map<string, RunnerStats> = new Map<string, RunnerStats>();
+    const idx: KitStructureIndex | null = KitStructureResolver.getIndex(structure);
+    if (!idx) {
+      return out;
     }
-    return total;
+    for (let i: number = 0; i < idx.runnerIds.length; i++) {
+      const rid: string = idx.runnerIds[i];
+      const parts: KitSectionPart[] | undefined = idx.partsByRunnerId.get(rid);
+      const total: number = parts ? parts.length : 0;
+      let cut: number = 0;
+      if (parts) {
+        for (let p: number = 0; p < total; p++) {
+          if (cutSet.has(parts[p].id)) {
+            cut = cut + 1;
+          }
+        }
+      }
+      out.set(rid, {
+        runnerId: rid,
+        total: total,
+        cut: cut,
+        remaining: total - cut
+      });
+    }
+    return out;
   }
 
   static resolveStepParts(structure: KitStructure | null, step: KitManualStep | null): ResolvedPartItem[] {
     if (!step) {
       return [];
     }
+    const idx: KitStructureIndex | null = KitStructureResolver.getIndex(structure);
     const out: ResolvedPartItem[] = [];
     const seen: Set<string> = new Set<string>();
 
@@ -91,25 +204,31 @@ export class KitStructureResolver {
         if (seen.has(partId)) {
           continue;
         }
-        const structPart: KitSectionPart | null = ref.kit_part_id
-          ? KitStructureResolver.findPartById(structure, ref.kit_part_id)
+        const structPart: KitSectionPart | null = (ref.kit_part_id && idx)
+          ? (idx.partsById.get(ref.kit_part_id) ? (idx.partsById.get(ref.kit_part_id) as KitSectionPart) : null)
           : null;
         if (structPart) {
           seen.add(structPart.id);
-          const runner: KitRunner | null = KitStructureResolver.findRunnerById(structure, structPart.runner_id);
+          const runner: KitRunner | undefined = (idx && structPart.runner_id)
+            ? idx.runnersById.get(structPart.runner_id)
+            : undefined;
           const rLabel: string = runner ? runner.label : '';
-          const sec: KitSection | null = KitStructureResolver.findSectionById(structure, structPart.section_id);
-          const fallbackCode: string = rLabel.length > 0 ? `${rLabel}-${structPart.label}` : structPart.label;
+          const secName: string = (idx && idx.sectionNameByPartId.has(structPart.id))
+            ? (idx.sectionNameByPartId.get(structPart.id) as string)
+            : '';
+          const fallbackCode: string = KitStructureResolver.formatPartCode(rLabel, structPart.label);
           out.push({
             part: structPart,
             runnerLabel: rLabel,
             displayCode: ref.number && ref.number.length > 0 ? ref.number : fallbackCode,
             quantity: ref.quantity > 0 ? ref.quantity : structPart.quantity,
-            sectionName: sec ? sec.name : ''
+            sectionName: secName
           });
         } else {
           seen.add(ref.id);
-          const fallbackRunner: KitRunner | null = KitStructureResolver.findRunnerById(structure, ref.runner_id);
+          const fallbackRunner: KitRunner | undefined = (idx && ref.runner_id)
+            ? idx.runnersById.get(ref.runner_id)
+            : undefined;
           const synthPart: KitSectionPart = {
             id: ref.id,
             label: ref.number,
@@ -134,24 +253,28 @@ export class KitStructureResolver {
       }
     }
 
-    if (step.part_ids && step.part_ids.length > 0) {
+    if (step.part_ids && step.part_ids.length > 0 && idx) {
       for (let i: number = 0; i < step.part_ids.length; i++) {
         const pid: string = step.part_ids[i];
         if (seen.has(pid)) {
           continue;
         }
-        const structPart: KitSectionPart | null = KitStructureResolver.findPartById(structure, pid);
+        const structPart: KitSectionPart | undefined = idx.partsById.get(pid);
         if (structPart) {
           seen.add(structPart.id);
-          const runner: KitRunner | null = KitStructureResolver.findRunnerById(structure, structPart.runner_id);
+          const runner: KitRunner | undefined = structPart.runner_id
+            ? idx.runnersById.get(structPart.runner_id)
+            : undefined;
           const rLabel: string = runner ? runner.label : '';
-          const sec: KitSection | null = KitStructureResolver.findSectionById(structure, structPart.section_id);
+          const secName: string = idx.sectionNameByPartId.has(structPart.id)
+            ? (idx.sectionNameByPartId.get(structPart.id) as string)
+            : '';
           out.push({
             part: structPart,
             runnerLabel: rLabel,
-            displayCode: rLabel.length > 0 ? `${rLabel}-${structPart.label}` : structPart.label,
+            displayCode: KitStructureResolver.formatPartCode(rLabel, structPart.label),
             quantity: structPart.quantity,
-            sectionName: sec ? sec.name : ''
+            sectionName: secName
           });
         }
       }
@@ -167,18 +290,21 @@ export class KitStructureResolver {
     if (!section) {
       return [];
     }
+    const idx: KitStructureIndex | null = KitStructureResolver.getIndex(structure);
     const out: ResolvedPartItem[] = [];
     for (let i: number = 0; i < section.parts.length; i++) {
       const p: KitSectionPart = section.parts[i];
       if (filterRunnerId.length > 0 && p.runner_id !== filterRunnerId) {
         continue;
       }
-      const runner: KitRunner | null = KitStructureResolver.findRunnerById(structure, p.runner_id);
+      const runner: KitRunner | undefined = (idx && p.runner_id)
+        ? idx.runnersById.get(p.runner_id)
+        : undefined;
       const rLabel: string = runner ? runner.label : '';
       out.push({
         part: p,
         runnerLabel: rLabel,
-        displayCode: rLabel.length > 0 ? `${rLabel}-${p.label}` : p.label,
+        displayCode: KitStructureResolver.formatPartCode(rLabel, p.label),
         quantity: p.quantity,
         sectionName: section.name
       });

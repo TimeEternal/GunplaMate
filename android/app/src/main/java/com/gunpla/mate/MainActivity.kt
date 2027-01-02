@@ -14,13 +14,22 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import okio.Path.Companion.toOkioPath
 import com.gunpla.mate.services.network.VedaApiService
 import com.gunpla.mate.services.storage.BuildProgressStore
 import com.gunpla.mate.theme.GunplaMateTheme
 import com.gunpla.mate.ui.screens.BuildWorkbenchScreen
 import com.gunpla.mate.ui.screens.HomeScreen
 import com.gunpla.mate.ui.screens.KitDetailScreen
+import java.io.File
+
+private const val IMAGE_MEMORY_CACHE_FRACTION = 0.20
+private const val IMAGE_MEMORY_CACHE_MIN_BYTES = 16L * 1024L * 1024L
+private const val IMAGE_MEMORY_CACHE_MAX_BYTES = 128L * 1024L * 1024L
+private const val IMAGE_DISK_CACHE_BYTES = 128L * 1024L * 1024L
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -28,8 +37,26 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         BuildProgressStore.instance.init(applicationContext)
+        VedaApiService.instance.configureDiskCache(applicationContext.cacheDir)
+
         SingletonImageLoader.setSafe { context ->
+            val maxHeapBytes = Runtime.getRuntime().maxMemory()
+            val memoryBudgetBytes = (maxHeapBytes * IMAGE_MEMORY_CACHE_FRACTION)
+                .toLong()
+                .coerceIn(IMAGE_MEMORY_CACHE_MIN_BYTES, IMAGE_MEMORY_CACHE_MAX_BYTES)
+
             ImageLoader.Builder(context)
+                .memoryCache {
+                    MemoryCache.Builder()
+                        .maxSizeBytes(memoryBudgetBytes)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(File(context.cacheDir, "gunpla_image_cache").toOkioPath())
+                        .maxSizeBytes(IMAGE_DISK_CACHE_BYTES)
+                        .build()
+                }
                 .components {
                     add(OkHttpNetworkFetcherFactory(callFactory = { VedaApiService.instance.okHttpClient }))
                 }
