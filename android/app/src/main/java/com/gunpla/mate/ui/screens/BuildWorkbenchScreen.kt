@@ -90,6 +90,7 @@ import com.gunpla.mate.ui.components.WorkbenchSkeleton
 import com.gunpla.mate.ui.components.ZoomableManualView
 import com.gunpla.mate.utils.Formatters
 import com.gunpla.mate.utils.SectionLabels
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -234,6 +235,7 @@ fun BuildWorkbenchScreen(
                     else -> ""
                 }
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 errorMessage = err.message ?: "加载拼装工作台失败"
             }
             isLoading = false

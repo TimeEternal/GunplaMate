@@ -1,7 +1,7 @@
 import { AppState, MotionTokens, Radius, Spacing, TypeScale } from '../theme/GunplaTheme';
 import { HapticHelper } from '../services/harmony/HapticsAndWindow';
 import { ResolvedPartItem } from '../model/VedaModels';
-import { VedaApiService } from '../services/network/VedaApiService';
+import { MediaUrlResolver } from '../services/network/VedaApiService';
 
 @ComponentV2
 export struct PartCard {
@@ -32,11 +32,7 @@ export struct PartCard {
   private appState: AppState = AppState.instance;
 
   private getPreviewUrl(): string {
-    const path: string | null = this.item.part.preview_image_path;
-    if (!path || path.length === 0) {
-      return '';
-    }
-    return VedaApiService.instance.getMediaUrl(path, 'kit-images', 0);
+    return MediaUrlResolver.defaultResolver.resolvePartPreviewUrl(this.item.part.preview_image_path);
   }
 
   private hasRunnerRegion(): boolean {

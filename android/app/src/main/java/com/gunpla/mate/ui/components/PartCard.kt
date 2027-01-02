@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -39,7 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.gunpla.mate.model.ResolvedPartItem
-import com.gunpla.mate.services.network.VedaApiService
+import com.gunpla.mate.services.network.MediaUrlResolver
 import com.gunpla.mate.theme.GunplaRadius
 import com.gunpla.mate.theme.GunplaSpacing
 import com.gunpla.mate.theme.LocalGunplaPalette
@@ -58,7 +59,9 @@ fun PartCard(
     val p = LocalGunplaPalette.current
     val haptic = LocalHapticFeedback.current
     val canLocate = !item.part.runnerId.isNullOrEmpty()
-    val previewUrl = VedaApiService.instance.getMediaUrl(item.part.previewImagePath, "kit-images", 0)
+    val previewUrl = remember(item.part.previewImagePath) {
+        MediaUrlResolver.default.resolvePartPreviewUrl(item.part.previewImagePath)
+    }
 
     val checkButton: @Composable () -> Unit = {
         Box(

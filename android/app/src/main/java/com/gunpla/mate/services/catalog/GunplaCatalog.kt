@@ -188,15 +188,25 @@ object GunplaCatalogRegistry {
  */
 object CatalogSearchEngine {
 
+    fun isQueryWhitespace(ch: Char): Boolean {
+        return ch.isWhitespace() || ch == '\u3000' || ch == '\u00A0'
+    }
+
+    fun trimQuery(raw: String): String {
+        return raw.trim { isQueryWhitespace(it) }
+    }
+
     private fun foldChar(ch: Char): Char {
         val code = ch.code
+        // Fold CJK ideographic fullwidth space (U+3000) and NBSP (U+00A0) to ASCII space
+        if (code == 0x3000 || code == 0x00A0) return ' '
         // Fullwidth ASCII '！' (0xFF01) .. '～' (0xFF5E) -> halfwidth 0x21..0x7E
         val half = if (code in 0xFF01..0xFF5E) (code - 0xFEE0).toChar() else ch
         return if (half in 'A'..'Z') (half.code + 32).toChar() else half
     }
 
     private fun isSeparator(ch: Char): Boolean {
-        return ch.isWhitespace() ||
+        return isQueryWhitespace(ch) ||
             ch == '-' || ch == '_' || ch == '/' || ch == '.' ||
             ch == '·' || ch == ':' || ch == '(' || ch == ')' ||
             ch == '[' || ch == ']' || ch == '【' || ch == '】'
@@ -278,11 +288,11 @@ object CatalogSearchEngine {
     }
 
     fun parseQueryTokens(rawQuery: String): List<ParsedQueryToken> {
-        if (rawQuery.isBlank()) return emptyList()
+        if (rawQuery.isEmpty()) return emptyList()
         val tokens = ArrayList<ParsedQueryToken>(4)
         var start = -1
         for (i in rawQuery.indices) {
-            if (rawQuery[i].isWhitespace()) {
+            if (isQueryWhitespace(rawQuery[i])) {
                 if (start != -1) {
                     addTokenIfValid(rawQuery.substring(start, i), tokens)
                     start = -1
@@ -362,11 +372,12 @@ class GunplaCatalogRepository(
         offset: Int = 0
     ): CatalogQuery {
         val chip = GunplaCatalogRegistry.findFilterChip(chipId)
-        val trimmed = rawSearch.trim()
+        val trimmed = CatalogSearchEngine.trimQuery(rawSearch)
+        val hasInternalWhitespace = trimmed.any { CatalogSearchEngine.isQueryWhitespace(it) }
 
-        // If no line chip is active and the query is purely a grade alias (e.g. "MGSD", "EG", "HGUC"),
+        // If no line chip is active and the query is purely a single grade alias (e.g. "MGSD", "EG", "HGUC"),
         // promote it to a canonical product_line filter for exact catalog results.
-        val singleGrade = if (chip.lines == null && trimmed.isNotEmpty() && ' ' !in trimmed) {
+        val singleGrade = if (chip.lines == null && trimmed.isNotEmpty() && !hasInternalWhitespace) {
             GunplaCatalogRegistry.resolveGradeByAlias(trimmed)
         } else {
             null

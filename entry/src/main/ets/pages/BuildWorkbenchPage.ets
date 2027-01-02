@@ -468,18 +468,26 @@ struct BuildWorkbenchPage {
           .fontColor(this.appState.textPrimary())
 
         if (this.getActivePanelItems().length > 0) {
-          Text(`${KitStructureResolver.countCutInList(this.param.kitId, this.store, this.getActivePanelItems())} / ${this.getActivePanelItems().length}`)
-            .fontSize(TypeScale.label)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(KitStructureResolver.allPartsCut(this.param.kitId, this.store, this.getActivePanelItems())
-              ? this.appState.emeraldText()
-              : this.appState.accentHighlight())
-            .padding({ left: 8, right: 8, top: 2, bottom: 2 })
-            .borderRadius(Radius.pill)
-            .backgroundColor(KitStructureResolver.allPartsCut(this.param.kitId, this.store, this.getActivePanelItems())
-              ? this.appState.emeraldSoft()
-              : this.appState.accentSoft())
-            .fontFeature("'tnum' 1")
+          Row({ space: 3 }) {
+            if (KitStructureResolver.allPartsCut(this.param.kitId, this.store, this.getActivePanelItems())) {
+              Image($r('app.media.ic_check'))
+                .width(12)
+                .height(12)
+                .fillColor(this.appState.emeraldText())
+            }
+            Text(`${KitStructureResolver.countCutInList(this.param.kitId, this.store, this.getActivePanelItems())} / ${this.getActivePanelItems().length}`)
+              .fontSize(TypeScale.label)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(KitStructureResolver.allPartsCut(this.param.kitId, this.store, this.getActivePanelItems())
+                ? this.appState.emeraldText()
+                : this.appState.accentHighlight())
+              .fontFeature("'tnum' 1")
+          }
+          .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+          .borderRadius(Radius.pill)
+          .backgroundColor(KitStructureResolver.allPartsCut(this.param.kitId, this.store, this.getActivePanelItems())
+            ? this.appState.emeraldSoft()
+            : this.appState.accentSoft())
         }
         Blank()
       }
@@ -494,7 +502,7 @@ struct BuildWorkbenchPage {
               (rc: RunnerShortcutChip) => {
                 Button({ type: ButtonType.Capsule }) {
                   Row({ space: 4 }) {
-                    Image($r('app.media.ic_crosshair'))
+                    Image(rc.uncutCount === 0 ? $r('app.media.ic_check') : $r('app.media.ic_crosshair'))
                       .width(13)
                       .height(13)
                       .fillColor(rc.uncutCount === 0 ? this.appState.emeraldText() : this.appState.steel())
@@ -926,16 +934,24 @@ struct BuildWorkbenchPage {
                     Row({ space: Spacing.sm }) {
                       ForEach(this.structure.sections, (sec: KitSection) => {
                         Button({ type: ButtonType.Capsule }) {
-                          Text(`${shortSectionZh(sec.name)} ${this.getSectionStats(sec).cut}/${this.getSectionStats(sec).total}`)
-                            .fontSize(TypeScale.caption)
-                            .fontWeight(this.activeSectionId === sec.id ? FontWeight.Bold : FontWeight.Medium)
-                            .fontColor(this.activeSectionId === sec.id
-                              ? '#FFFFFF'
-                              : (this.getSectionStats(sec).remaining === 0 && this.getSectionStats(sec).total > 0
-                                ? this.appState.emeraldText()
-                                : this.appState.textSecondary()))
-                            .fontFeature("'tnum' 1")
-                            .padding({ left: 12, right: 12 })
+                          Row({ space: 4 }) {
+                            if (this.getSectionStats(sec).remaining === 0 && this.getSectionStats(sec).total > 0) {
+                              Image($r('app.media.ic_check'))
+                                .width(12)
+                                .height(12)
+                                .fillColor(this.activeSectionId === sec.id ? '#FFFFFF' : this.appState.emeraldText())
+                            }
+                            Text(`${shortSectionZh(sec.name)} ${this.getSectionStats(sec).cut}/${this.getSectionStats(sec).total}`)
+                              .fontSize(TypeScale.caption)
+                              .fontWeight(this.activeSectionId === sec.id ? FontWeight.Bold : FontWeight.Medium)
+                              .fontColor(this.activeSectionId === sec.id
+                                ? '#FFFFFF'
+                                : (this.getSectionStats(sec).remaining === 0 && this.getSectionStats(sec).total > 0
+                                  ? this.appState.emeraldText()
+                                  : this.appState.textSecondary()))
+                              .fontFeature("'tnum' 1")
+                          }
+                          .padding({ left: 12, right: 12 })
                         }
                         .height(36)
                         .backgroundColor(this.activeSectionId === sec.id

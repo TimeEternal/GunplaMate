@@ -67,6 +67,7 @@ import com.gunpla.mate.model.KitManualStep
 import com.gunpla.mate.model.KitRunner
 import com.gunpla.mate.model.KitStructure
 import com.gunpla.mate.services.build.KitStructureResolver
+import com.gunpla.mate.services.network.MediaUrlResolver
 import com.gunpla.mate.services.network.VedaApiService
 import com.gunpla.mate.services.storage.BuildProgressStore
 import com.gunpla.mate.services.storage.ProgressSnapshot
@@ -75,6 +76,7 @@ import com.gunpla.mate.theme.GunplaSpacing
 import com.gunpla.mate.theme.LocalGunplaPalette
 import com.gunpla.mate.ui.components.RunnerLocatorSheet
 import com.gunpla.mate.utils.SectionLabels
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -101,9 +103,10 @@ fun KitDetailScreen(
     var errorMessage by remember(kitId) { mutableStateOf("") }
     var selectedRunner by remember { mutableStateOf<KitRunner?>(null) }
 
+    val mediaResolver = MediaUrlResolver.default
     val lineLabel = detail?.productLine?.shortName ?: detail?.productLine?.name ?: initialLine
     val heroUrl = detail?.let {
-        VedaApiService.instance.getMediaUrl(it.boxArtUrl ?: it.coverImageUrl, "kit-images", 600)
+        mediaResolver.resolveKitHeroUrl(it.boxArtUrl, it.coverImageUrl)
     } ?: initialCoverUrl
     val totalParts = KitStructureResolver.getTotalPartsCount(structure).takeIf { it > 0 } ?: (detail?.totalPartsCount ?: 0)
     val savedCutCount = snapshot.getCutCount(kitId)
@@ -122,25 +125,35 @@ fun KitDetailScreen(
                 detail = det
                 pages = pgs
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 errorMessage = err.message ?: "加载套件详情失败"
                 isLoading = false
                 return@launch
             }
 
             runCatching { VedaApiService.instance.ensureAnonymousSession(false) }
-                .onFailure { errorMessage = "板件数据认证失败：${it.message}" }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    errorMessage = "板件数据认证失败：${it.message}"
+                }
 
             runCatching { VedaApiService.instance.getKitStructure(kitId, true) }
                 .onSuccess { structure = it }
-                .onFailure { if (errorMessage.isEmpty()) errorMessage = "板件结构加载失败：${it.message}" }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    if (errorMessage.isEmpty()) errorMessage = "板件结构加载失败：${it.message}"
+                }
 
             runCatching { VedaApiService.instance.getKitManualSteps(kitId, true) }
                 .onSuccess { steps = it }
-                .onFailure { if (errorMessage.isEmpty()) errorMessage = "分步指引加载失败：${it.message}" }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    if (errorMessage.isEmpty()) errorMessage = "分步指引加载失败：${it.message}"
+                }
 
             val computedLine = detail?.productLine?.shortName ?: detail?.productLine?.name ?: initialLine
             val computedHero = detail?.let {
-                VedaApiService.instance.getMediaUrl(it.boxArtUrl ?: it.coverImageUrl, "kit-images", 600)
+                mediaResolver.resolveKitHeroUrl(it.boxArtUrl, it.coverImageUrl)
             } ?: initialCoverUrl
             val computedTotal = KitStructureResolver.getTotalPartsCount(structure).takeIf { it > 0 } ?: (detail?.totalPartsCount ?: 0)
             BuildProgressStore.instance.ensureKitRecord(
@@ -349,7 +362,7 @@ fun KitDetailScreen(
                             runners.forEach { runner ->
                                 val st = snapshot.getRunnerStats(kitId, structure, runner.id)
                                 val done = st.total > 0 && st.remaining == 0
-                                val rawRunnerUrl = VedaApiService.instance.getMediaUrl(runner.imagePath, "kit-images", 0)
+                                val rawRunnerUrl = mediaResolver.resolveRunnerImageUrl(runner.imagePath, runner.fullImagePath)
                                 Column(
                                     modifier = Modifier
                                         .width(96.dp)

@@ -69,7 +69,7 @@ struct Index {
   }
 
   private getDisplayedKits(): IndexedCatalogKit[] {
-    const trimmed: string = this.searchText.trim();
+    const trimmed: string = CatalogSearchEngine.trimQuery(this.searchText);
     const expectedKey: string = `${this.activeChipId}|${trimmed}`;
     if (trimmed.length === 0 || this.syncedRemoteKey === expectedKey) {
       return this.loadedKits;
@@ -78,23 +78,24 @@ struct Index {
   }
 
   private isRemoteSynced(): boolean {
-    return this.syncedRemoteKey === `${this.activeChipId}|${this.searchText.trim()}`;
+    return this.syncedRemoteKey === `${this.activeChipId}|${CatalogSearchEngine.trimQuery(this.searchText)}`;
   }
 
   private async loadKits(reset: boolean, forceRefresh: boolean): Promise<void> {
+    if (!reset && (this.isLoadingMore || this.loadedKits.length >= this.totalCount)) {
+      return;
+    }
     this.cancelDebounce();
     const targetChipId: string = this.activeChipId;
-    const targetSearch: string = this.searchText.trim();
+    const targetSearch: string = CatalogSearchEngine.trimQuery(this.searchText);
     const mySeq: number = this.requestSeq + 1;
     this.requestSeq = mySeq;
 
     if (reset) {
       this.isLoading = true;
+      this.isLoadingMore = false;
       this.errorMessage = '';
     } else {
-      if (this.isLoadingMore || this.loadedKits.length >= this.totalCount) {
-        return;
-      }
       this.isLoadingMore = true;
     }
 
@@ -439,7 +440,7 @@ struct Index {
               .searchIcon({ color: this.appState.textMuted() })
               .onChange((val: string) => {
                 this.searchText = val;
-                if (val.trim().length === 0) {
+                if (CatalogSearchEngine.trimQuery(val).length === 0) {
                   this.loadKits(true, false);
                 } else {
                   this.scheduleDebouncedSearch();
@@ -545,7 +546,7 @@ struct Index {
 
             // Section Heading
             Row() {
-              Text(this.searchText.trim().length > 0 ? '搜索结果' : '模型目录')
+              Text(CatalogSearchEngine.trimQuery(this.searchText).length > 0 ? '搜索结果' : '模型目录')
                 .fontSize(TypeScale.section)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.appState.textPrimary())
@@ -656,6 +657,8 @@ struct Index {
                 .backgroundColor(this.appState.card())
                 .border({ width: 1, color: this.appState.border() })
                 .margin({ top: Spacing.xs })
+                .enabled(!this.isLoadingMore)
+                .opacity(this.isLoadingMore ? 0.65 : 1.0)
                 .onClick(() => {
                   this.loadKits(false, false);
                 })

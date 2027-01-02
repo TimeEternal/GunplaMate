@@ -81,6 +81,8 @@ import com.gunpla.mate.theme.GunplaSpacing
 import com.gunpla.mate.theme.LocalGunplaPalette
 import com.gunpla.mate.ui.components.KitCardSkeleton
 import com.gunpla.mate.utils.Formatters
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -97,6 +99,8 @@ private val HERO_PROGRESS_COLOR = Color(0xFF34D399)
 private val HERO_SUBTITLE_COLOR = Color(0xFFCBD5E1)
 private val HERO_PLACEHOLDER_TINT = Color(0xFF93C5FD)
 
+private class LoadJobHolder(var job: Job? = null)
+
 @Composable
 fun HomeScreen(
     snapshot: ProgressSnapshot,
@@ -108,6 +112,7 @@ fun HomeScreen(
     val p = LocalGunplaPalette.current
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
+    val loadJobHolder = remember { LoadJobHolder() }
 
     var loadedKits by remember { mutableStateOf<List<IndexedCatalogKit>>(emptyList()) }
     var totalCount by remember { mutableIntStateOf(0) }
@@ -119,59 +124,100 @@ fun HomeScreen(
     var isLoadingMore by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
 
-    suspend fun performLoad(reset: Boolean, targetSearch: String, targetChipId: String, forceRefresh: Boolean = false) {
-        val mySeq = ++requestSeq
-        if (reset) {
-            isLoading = true
-            errorMessage = ""
-        } else {
-            if (isLoadingMore || loadedKits.size >= totalCount) return
-            isLoadingMore = true
-        }
-        runCatching {
-            repository.fetchCatalogPage(
-                chipId = targetChipId,
-                rawSearch = targetSearch,
-                limit = GunplaCatalogRegistry.DEFAULT_PAGE_SIZE,
-                offset = if (reset) 0 else loadedKits.size,
-                forceRefresh = forceRefresh
-            )
-        }.onSuccess { page ->
-            if (mySeq != requestSeq) return
-            totalCount = page.totalCount
-            loadedKits = if (reset) page.items else repository.mergePages(loadedKits, page.items)
-            syncedRemoteQuery = "$targetChipId|${targetSearch.trim()}"
-        }.onFailure { err ->
-            if (mySeq != requestSeq) return
-            errorMessage = err.message ?: "加载模型目录失败，请检查网络连接"
-        }
-        if (mySeq == requestSeq) {
+    fun cancelInFlightLoad(clearLoadingFlags: Boolean) {
+        requestSeq++
+        loadJobHolder.job?.cancel()
+        loadJobHolder.job = null
+        if (clearLoadingFlags) {
             isLoading = false
             isLoadingMore = false
+            errorMessage = ""
+        }
+    }
+
+    fun launchLoad(
+        reset: Boolean,
+        targetSearch: String,
+        targetChipId: String,
+        forceRefresh: Boolean = false,
+        debounceMs: Long = 0L
+    ) {
+        if (!reset && (isLoadingMore || loadedKits.size >= totalCount)) return
+        if (reset) {
+            loadJobHolder.job?.cancel()
+            isLoadingMore = false
+            errorMessage = ""
+        }
+        val mySeq = ++requestSeq
+        val trimmedQuery = CatalogSearchEngine.trimQuery(targetSearch)
+        loadJobHolder.job = scope.launch {
+            try {
+                if (debounceMs > 0L) {
+                    delay(debounceMs)
+                }
+                if (mySeq != requestSeq) return@launch
+                if (reset) {
+                    isLoading = true
+                    errorMessage = ""
+                } else {
+                    isLoadingMore = true
+                }
+                val page = repository.fetchCatalogPage(
+                    chipId = targetChipId,
+                    rawSearch = trimmedQuery,
+                    limit = GunplaCatalogRegistry.DEFAULT_PAGE_SIZE,
+                    offset = if (reset) 0 else loadedKits.size,
+                    forceRefresh = forceRefresh
+                )
+                if (mySeq != requestSeq) return@launch
+                totalCount = page.totalCount
+                loadedKits = if (reset) page.items else repository.mergePages(loadedKits, page.items)
+                syncedRemoteQuery = "$targetChipId|$trimmedQuery"
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (mySeq == requestSeq) {
+                    errorMessage = err.message ?: "加载模型目录失败，请检查网络连接"
+                }
+            } finally {
+                if (mySeq == requestSeq) {
+                    isLoading = false
+                    isLoadingMore = false
+                }
+            }
         }
     }
 
     fun triggerImmediateLoad(reset: Boolean, forceRefresh: Boolean = false) {
-        val querySnap = searchText.trim()
-        val chipSnap = activeChipId
-        scope.launch {
-            performLoad(reset = reset, targetSearch = querySnap, targetChipId = chipSnap, forceRefresh = forceRefresh)
-        }
+        launchLoad(
+            reset = reset,
+            targetSearch = CatalogSearchEngine.trimQuery(searchText),
+            targetChipId = activeChipId,
+            forceRefresh = forceRefresh,
+            debounceMs = 0L
+        )
     }
 
     // Initial load + debounced remote search as user types
     LaunchedEffect(activeChipId, searchText) {
-        val trimmed = searchText.trim()
+        val trimmed = CatalogSearchEngine.trimQuery(searchText)
         val key = "$activeChipId|$trimmed"
-        if (syncedRemoteQuery == key && loadedKits.isNotEmpty()) return@LaunchedEffect
-        if (trimmed.isNotEmpty() && syncedRemoteQuery != null) {
-            delay(SEARCH_DEBOUNCE_MS)
+        if (syncedRemoteQuery == key && loadedKits.isNotEmpty()) {
+            cancelInFlightLoad(clearLoadingFlags = true)
+            return@LaunchedEffect
         }
-        performLoad(reset = true, targetSearch = trimmed, targetChipId = activeChipId)
+        val debounce = if (trimmed.isNotEmpty() && syncedRemoteQuery != null) SEARCH_DEBOUNCE_MS else 0L
+        launchLoad(
+            reset = true,
+            targetSearch = trimmed,
+            targetChipId = activeChipId,
+            forceRefresh = false,
+            debounceMs = debounce
+        )
     }
 
     // Zero-allocation instant local filtering over pre-normalized keys while remote debounce is in flight
-    val trimmedSearch = searchText.trim()
+    val trimmedSearch = CatalogSearchEngine.trimQuery(searchText)
     val isRemoteSyncedForCurrentSearch = syncedRemoteQuery == "$activeChipId|$trimmedSearch"
     val displayedKits = remember(loadedKits, trimmedSearch, isRemoteSyncedForCurrentSearch) {
         if (trimmedSearch.isEmpty() || isRemoteSyncedForCurrentSearch) {
@@ -483,7 +529,7 @@ fun HomeScreen(
                                     .clip(CircleShape)
                                     .background(p.card)
                                     .border(1.dp, p.border, CircleShape)
-                                    .clickable { triggerImmediateLoad(reset = false) }
+                                    .clickable(enabled = !isLoadingMore) { triggerImmediateLoad(reset = false) }
                                     .padding(horizontal = 20.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(GunplaSpacing.sm)

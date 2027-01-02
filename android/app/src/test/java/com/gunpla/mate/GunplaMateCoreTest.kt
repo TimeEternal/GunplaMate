@@ -131,6 +131,18 @@ class GunplaMateCoreTest {
             "https://wiqnzhocfdprwppkbxws.supabase.co/storage/v1/object/public/kit-images/kits/rx78/_w600/cover%20image.jpg.webp",
             customResolver.resolveKitCoverUrl("/kits/rx78/cover image.jpg", null)
         )
+        assertEquals(
+            "https://wiqnzhocfdprwppkbxws.supabase.co/storage/v1/object/public/kit-images/kits/rx78/_w600/box.jpg.webp",
+            customResolver.resolveKitHeroUrl("/kits/rx78/box.jpg", "/kits/rx78/cover.jpg")
+        )
+        assertEquals(
+            "https://wiqnzhocfdprwppkbxws.supabase.co/storage/v1/object/public/kit-images/runners/full_A.jpg",
+            customResolver.resolveRunnerImageUrl(null, "/runners/full_A.jpg")
+        )
+        assertEquals(
+            "https://wiqnzhocfdprwppkbxws.supabase.co/storage/v1/object/public/kit-images/parts/A17.png",
+            customResolver.resolvePartPreviewUrl("/parts/A17.png")
+        )
     }
 
     @Test
@@ -163,9 +175,12 @@ class GunplaMateCoreTest {
         val byFullwidth = CatalogSearchEngine.filterIndexedKits(indexed, "ＲＸ－７８ revive")
         assertEquals(listOf("kit-rx78"), byFullwidth.map { it.kit.id })
 
-        // Multi-token grade + CJK + exclusivity alias ("hg 风灵 pb")
+        // Multi-token grade + CJK + exclusivity alias ("hg 风灵 pb") & CJK fullwidth space U+3000
         val byMultiToken = CatalogSearchEngine.filterIndexedKits(indexed, "hg 风灵 pb")
         assertEquals(listOf("kit-aerial"), byMultiToken.map { it.kit.id })
+
+        val byFullwidthSpaces = CatalogSearchEngine.filterIndexedKits(indexed, "ＨＧ\u3000风灵\u3000ＰＢ")
+        assertEquals(listOf("kit-aerial"), byFullwidthSpaces.map { it.kit.id })
 
         // Gundam Base alias ("高达基地")
         val byGundamBase = CatalogSearchEngine.filterIndexedKits(indexed, "高达基地")
@@ -201,10 +216,19 @@ class GunplaMateCoreTest {
 
         val repo = GunplaCatalogRepository(remoteDataSource = fakeRemote, maxCachedPages = 4)
 
-        // Single grade alias query ("mgsd") under "trending" promotes to canonical product_line filter
-        val promotedQuery = repo.buildQuery(chipId = "trending", rawSearch = "mgsd")
+        // Single grade alias query ("mgsd" or fullwidth-space padded "\u3000mgsd\u3000") promotes to product_line filter
+        val promotedQuery = repo.buildQuery(chipId = "trending", rawSearch = "\u3000mgsd\u3000")
         assertEquals("", promotedQuery.search)
         assertEquals(listOf("MGSD"), promotedQuery.lines)
+
+        // Multi-token query separated by U+3000 fullwidth space or tab must NOT collapse into single-grade empty search
+        val fullwidthMultiWord = repo.buildQuery(chipId = "trending", rawSearch = "hg\u3000风灵")
+        assertEquals("hg\u3000风灵", fullwidthMultiWord.search)
+        assertNull(fullwidthMultiWord.lines)
+
+        val tabMultiWord = repo.buildQuery(chipId = "trending", rawSearch = "hg\t风灵")
+        assertEquals("hg\t风灵", tabMultiWord.search)
+        assertNull(tabMultiWord.lines)
 
         val first = repo.fetchCatalogPage(chipId = "hg", rawSearch = "aerial")
         val second = repo.fetchCatalogPage(chipId = "hg", rawSearch = "aerial")

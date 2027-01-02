@@ -14,7 +14,7 @@ import {
   SectionStats,
   WorkbenchRouteParam
 } from '../model/VedaModels';
-import { VedaApiService } from '../services/network/VedaApiService';
+import { MediaUrlResolver, VedaApiService } from '../services/network/VedaApiService';
 import { BuildProgressStore } from '../services/storage/BuildProgressStore';
 import { KitStructureResolver } from '../services/build/KitStructureResolver';
 import { RunnerLocatorSheet } from '../components/RunnerLocatorSheet';
@@ -111,9 +111,12 @@ struct KitDetailPage {
 
   private getHeroImageUrl(): string {
     if (this.detail) {
-      const raw: string | null = this.detail.box_art_url ? this.detail.box_art_url : this.detail.cover_image_url;
-      if (raw) {
-        return VedaApiService.instance.getMediaUrl(raw, 'kit-images', 600);
+      const resolved: string = MediaUrlResolver.defaultResolver.resolveKitHeroUrl(
+        this.detail.box_art_url,
+        this.detail.cover_image_url
+      );
+      if (resolved.length > 0) {
+        return resolved;
       }
     }
     return this.param.coverUrl;
@@ -419,8 +422,8 @@ struct KitDetailPage {
                       ForEach(this.structure.runners, (runner: KitRunner) => {
                         Column({ space: 6 }) {
                           Stack({ alignContent: Alignment.TopEnd }) {
-                            if (runner.image_path) {
-                              Image(VedaApiService.instance.getMediaUrl(runner.image_path, 'kit-images', 0))
+                            if (MediaUrlResolver.defaultResolver.resolveRunnerImageUrl(runner.image_path, runner.full_image_path).length > 0) {
+                              Image(MediaUrlResolver.defaultResolver.resolveRunnerImageUrl(runner.image_path, runner.full_image_path))
                                 .width(84)
                                 .height(104)
                                 .objectFit(ImageFit.Cover)

@@ -135,6 +135,9 @@ export const QUICK_DEMO_KITS: QuickDemoKitSpec[] = [
 ];
 
 function foldCodePoint(code: number): number {
+  if (code === 0x3000 || code === 0x00A0) {
+    return 32;
+  }
   let c: number = code;
   if (c >= 0xFF01 && c <= 0xFF5E) {
     c = c - 0xFEE0;
@@ -143,6 +146,19 @@ function foldCodePoint(code: number): number {
     c = c + 32;
   }
   return c;
+}
+
+function isFoldedWhitespace(code: number): boolean {
+  return foldCodePoint(code) <= 32;
+}
+
+function containsFoldedWhitespace(text: string): boolean {
+  for (let i: number = 0; i < text.length; i++) {
+    if (isFoldedWhitespace(text.charCodeAt(i))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isSeparatorCode(code: number): boolean {
@@ -162,6 +178,21 @@ function isSeparatorCode(code: number): boolean {
 }
 
 export class CatalogSearchEngine {
+  static trimQuery(raw: string): string {
+    if (raw.length === 0) {
+      return '';
+    }
+    let start: number = 0;
+    let end: number = raw.length;
+    while (start < end && isFoldedWhitespace(raw.charCodeAt(start))) {
+      start = start + 1;
+    }
+    while (end > start && isFoldedWhitespace(raw.charCodeAt(end - 1))) {
+      end = end - 1;
+    }
+    return raw.slice(start, end);
+  }
+
   static normalizeSpaced(raw: string): string {
     if (raw.length === 0) {
       return '';
@@ -310,22 +341,36 @@ export class CatalogSearchEngine {
   }
 
   static parseQueryTokens(rawQuery: string): ParsedQueryToken[] {
-    const trimmed: string = rawQuery.trim();
-    if (trimmed.length === 0) {
+    if (rawQuery.length === 0) {
       return [];
     }
-    const parts: string[] = trimmed.split(' ');
     const tokens: ParsedQueryToken[] = [];
-    for (let i: number = 0; i < parts.length; i++) {
-      const seg: string = parts[i].trim();
-      if (seg.length > 0) {
-        const compact: string = CatalogSearchEngine.normalizeCompact(seg);
-        if (compact.length > 0) {
-          tokens.push({
-            raw: CatalogSearchEngine.normalizeSpaced(seg),
-            compact: compact
-          });
+    let start: number = -1;
+    for (let i: number = 0; i < rawQuery.length; i++) {
+      if (isFoldedWhitespace(rawQuery.charCodeAt(i))) {
+        if (start !== -1) {
+          const seg: string = rawQuery.slice(start, i);
+          const compact: string = CatalogSearchEngine.normalizeCompact(seg);
+          if (compact.length > 0) {
+            tokens.push({
+              raw: CatalogSearchEngine.normalizeSpaced(seg),
+              compact: compact
+            });
+          }
+          start = -1;
         }
+      } else if (start === -1) {
+        start = i;
+      }
+    }
+    if (start !== -1) {
+      const tail: string = rawQuery.slice(start);
+      const compact: string = CatalogSearchEngine.normalizeCompact(tail);
+      if (compact.length > 0) {
+        tokens.push({
+          raw: CatalogSearchEngine.normalizeSpaced(tail),
+          compact: compact
+        });
       }
     }
     return tokens;
@@ -358,15 +403,18 @@ export class CatalogSearchEngine {
 }
 
 function buildQueryCacheKey(query: DiscoverKitsQuery): string {
-  const s: string = query.search ? query.search.trim().toLowerCase() : '';
+  const s: string = query.search ? CatalogSearchEngine.trimQuery(query.search).toLowerCase() : '';
+  const br: string = query.brands ? query.brands.join(',') : '';
   const l: string = query.lines ? query.lines.join(',') : '';
   const sc: string = query.scales ? query.scales.join(',') : '';
   const sr: string = query.series ? query.series.join(',') : '';
+  const ry: string = query.releaseYears ? query.releaseYears.join(',') : '';
+  const cat: string = query.categories ? query.categories.join(',') : '';
   const ex: string = query.exclusivity ? query.exclusivity.join(',') : '';
   const sort: string = query.sort ? query.sort : 'likes-desc';
   const lim: number = query.limit ? query.limit : DEFAULT_CATALOG_PAGE_SIZE;
   const off: number = query.offset ? query.offset : 0;
-  return `${s}|${l}|${sc}|${sr}|${ex}|${sort}|${lim}|${off}`;
+  return `${s}|${br}|${l}|${sc}|${sr}|${ry}|${cat}|${ex}|${sort}|${lim}|${off}`;
 }
 
 export class GunplaCatalogRepository {
@@ -385,9 +433,9 @@ export class GunplaCatalogRepository {
     offset: number = 0
   ): DiscoverKitsQuery {
     const chip: CatalogFilterChip = CatalogSearchEngine.findFilterChip(chipId);
-    const trimmed: string = rawSearch.trim();
+    const trimmed: string = CatalogSearchEngine.trimQuery(rawSearch);
     let singleGrade: GradeDescriptor | null = null;
-    if (!chip.lines && trimmed.length > 0 && trimmed.indexOf(' ') < 0) {
+    if (!chip.lines && trimmed.length > 0 && !containsFoldedWhitespace(trimmed)) {
       singleGrade = CatalogSearchEngine.resolveGradeByAlias(trimmed);
     }
     const resolvedLines: string[] | null = chip.lines

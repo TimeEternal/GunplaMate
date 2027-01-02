@@ -70,9 +70,6 @@ class BoundedLruCache<K : Any, V : Any>(val maxEntries: Int) {
     fun clear() {
         map.clear()
     }
-
-    @Synchronized
-    fun keysSnapshot(): List<K> = map.keys.toList()
 }
 
 /**
@@ -214,8 +211,9 @@ data class CatalogQuery(
     val offset: Int = 0
 ) {
     fun cacheKey(): String {
+        val normalizedSearch = search.trim { it.isWhitespace() || it == '\u3000' || it == '\u00A0' }.lowercase()
         return buildString(96) {
-            append(search.trim().lowercase())
+            append(normalizedSearch)
             append('|').append(brands?.joinToString(",").orEmpty())
             append('|').append(lines?.joinToString(",").orEmpty())
             append('|').append(scales?.joinToString(",").orEmpty())
